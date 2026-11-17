@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>同一个 count.py，输出接终端和接管道</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+:root {
+  --bg: #faf9f5; --bg-soft: #f0eee6; --text: #141413; --text-soft: #3d3c38; --muted: #5e5d59; --faint: #87867f; --faint-2: #b0aea5;
+  --border: #e8e6dc; --border-strong: #d8d4c7; --accent: #d97757; --accent-hover: #c15f3f;
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; }
+body { font-family: var(--font-sans); color: var(--text); font-size: 14px; line-height: 1.6; padding: 16px 18px 14px; -webkit-font-smoothing: antialiased; }
+code { font-family: var(--font-mono); font-size: .88em; background: var(--bg-soft); padding: 1px 5px; border-radius: 4px; }
+.bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }
+.btn { border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); border-radius: 999px; padding: 4px 14px; font: 500 12.5px var(--font-sans); cursor: pointer; transition: background .2s, border-color .2s; white-space: nowrap; }
+.btn:hover { background: var(--bg-soft); }
+.btn.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+label { font-size: 13px; color: var(--text-soft); display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+input[type=checkbox] { accent-color: var(--accent); margin: 0; }
+.clock { margin-left: auto; font: 500 12.5px var(--font-mono); color: var(--muted); }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 560px) { .grid { grid-template-columns: 1fr; } .clock { margin-left: 0; } }
+figure { margin: 0; }
+.rh { font: 600 13px var(--font-sans); color: var(--muted); margin-bottom: 6px; }
+.rh code { font-weight: 500; }
+figure svg { width: 100%; display: block; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+figcaption { font-size: 13px; line-height: 1.6; color: var(--text-soft); margin-top: 8px; min-height: 42px; }
+.foot { font-size: 12px; color: var(--faint); margin-top: 10px; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <button class="btn on" id="run">▶ 运行</button>
+  <label><input type="checkbox" id="u" />右边改用 <code>python3 -u</code></label>
+  <span class="clock" id="clock">已运行 0.0 秒</span>
+</div>
+<div class="grid">
+  <figure>
+    <div class="rh">接终端：<code>python3 count.py</code></div>
+    <svg id="a" viewBox="0 0 80 40" shape-rendering="crispEdges" role="img" aria-label="count.py 每打印一行，这一行马上从缓冲区写到屏幕上"></svg>
+    <figcaption id="ca"></figcaption>
+  </figure>
+  <figure>
+    <div class="rh">接管道：<code id="cmd">python3 count.py | tee count.log</code></div>
+    <svg id="b" viewBox="0 0 80 40" shape-rendering="crispEdges" role="img" aria-label="count.py 打印的行都留在缓冲区里，程序退出时才一起写出去"></svg>
+    <figcaption id="cb"></figcaption>
+  </figure>
+</div>
+<div class="foot">模拟。时间按真实的秒数走，缓冲区大小按 Python 默认的 8192 字节算。</div>
+
+<script src="/terminal-tty-pty/clawd.js"></script>
+<script>
+(() => {
+  const { R, T, rects, clawd, chip, proc } = Clawd;
+  const $ = (id) => document.getElementById(id);
+  const START = 0.4, GAP = 1, EXIT = START + 3 * GAP, FLY = 0.45;
+  let t0 = null, unbuf = false;
+
+  const sideStatic = (label) => {
+    // 屏幕和支架
+    return R(36, 5, 28, 23, 'l') + R(36, 5, 28, 1, 'L') + R(37, 6, 26, 20, 'K') + R(48, 28, 4, 3, 'L') + R(44, 31, 12, 1, 'L')
+      + R(0, 38, 80, 1, 'L')
+      // 缓冲区
+      + R(2, 23, 23, 9, 'L') + R(3, 24, 21, 7, 'p')
+      + T(13.5, 35.6, 'stdout 缓冲区', 2.1, 'n', 'text-anchor="middle"')
+      // 箭头
+      + R(25, 27, 9, 0.5, 'm') + R(33, 26, 1, 2.5, 'm') + R(34, 26.6, 1, 1.3, 'm')
+      + T(29.5, 25.2, label, 2, 'n', 'text-anchor="middle"');
+  };
+
+  // 计算某一边在时刻 t 的状态
+  function state(t, lineBuffered) {
+    const lines = [];
+    let inBuf = [], flying = [], onScreen = 0, lastArrive = -9;
+    for (let i = 0; i < 3; i++) {
+      const tp = START + i * GAP;
+      if (t < tp) break;
+      const leave = lineBuffered ? tp + 0.18 : EXIT + i * 0.06;
+      const arrive = leave + FLY;
+      if (t < leave) inBuf.push(i);
+      else if (t < arrive) flying.push([i, (t - leave) / FLY]);
+      else { onScreen++; lastArrive = Math.max(lastArrive, arrive); }
+      lines.push(i);
+    }
+    return { printed: lines.length, inBuf, flying, onScreen, lastArrive, exited: t >= EXIT };
+  }
+
+  function draw(svgId, capId, t, lineBuffered, label) {
+    const s = state(t, lineBuffered);
+    let out = sideStatic(label);
+    out += proc(6, 6, 'count.py', s.exited ? 'closed' : 'open', s.exited);
+    if (s.exited) out += T(13, 22, '已退出', 2, 'm', 'text-anchor="middle"');
+    // 缓冲区里的字节
+    s.inBuf.forEach((i, k) => { out += chip(7.5 + k * 5.5, 27.6, `${i}\\n`, 'byte', 2.2); });
+    const bytes = s.inBuf.length * 2;
+    out += T(23.4, 30.6, `${bytes}/8192`, 1.6, 'm', 'text-anchor="end"');
+    // 屏幕上的行
+    out += T(38.5, 9.5, label === '终端' ? '$ python3 count.py' : '$ … | tee count.log', 1.9, 'm');
+    for (let i = 0; i < s.onScreen; i++) out += T(38.5, 13.5 + i * 3.4, String(i), 2.4, 's');
+    if (s.exited && s.onScreen === 3 && t > EXIT + 0.9) out += T(38.5, 13.5 + 3 * 3.4, '$', 2.4, 's');
+    // 飞行中的字节
+    s.flying.forEach(([i, p]) => {
+      const x0 = 13, y0 = 27.6, x1 = 41, y1 = 12.7 + i * 3.4;
+      const e = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+      out += chip(x0 + (x1 - x0) * e, y0 + (y1 - y0) * e - Math.sin(p * Math.PI) * 3, `${i}\\n`, 'byte', 2.2);
+    });
+    // Clawd 在屏幕右下看着
+    const justGot = t - s.lastArrive < 0.7;
+    const waiting = !lineBuffered && s.printed > 0 && s.onScreen === 0;
+    const blink = Math.floor(t * 10) % 34 === 0;
+    const eyes = justGot ? 'happy' : waiting ? 'flat' : blink ? 'blink' : 'open';
+    const arms = justGot ? ['high', 'high'] : ['down', 'down'];
+    out += `<g transform="translate(66.4 27.6) scale(0.62)">${rects(clawd({ face: 'left', eyes, arms }))}</g>`;
+    $(svgId).innerHTML = out;
+
+    let cap;
+    if (t < START) cap = '';
+    else if (lineBuffered) cap = s.exited ? '三行都是一打印出来就写出去了，每行间隔一秒。' : `第 ${s.printed} 行写进缓冲区，碰到换行就立刻写出去。`;
+    else if (!s.exited) cap = `已经打印了 ${s.printed} 行，共 ${s.printed * 2} 字节，离 8192 还差得远，都在缓冲区里等着。`;
+    else cap = '程序退出，缓冲区里的六个字节一次写进管道，三行同时出现。';
+    $(capId).textContent = cap;
+  }
+
+  function frame() {
+    const t = t0 == null ? 0 : (performance.now() - t0) / 1000;
+    draw('a', 'ca', t, true, '终端');
+    draw('b', 'cb', t, unbuf, '管道');
+    const run = Math.max(0, Math.min(t, EXIT) - START);
+    $('clock').textContent = `已运行 ${run.toFixed(1)} 秒`;
+  }
+
+  const start = () => { t0 = performance.now(); };
+  $('run').onclick = start;
+  $('u').onchange = (e) => {
+    unbuf = e.target.checked;
+    $('cmd').textContent = unbuf ? 'python3 -u count.py | tee count.log' : 'python3 count.py | tee count.log';
+    start();
+  };
+  setInterval(() => { if (!document.hidden) frame(); }, 50);
+  frame();
+  setTimeout(start, 500);
+})();
+</script>
+</body>
+</html>

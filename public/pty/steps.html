@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>开一个 pty 的每一步</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+:root {
+  --bg: #faf9f5; --bg-soft: #f0eee6; --text: #141413; --text-soft: #3d3c38; --muted: #5e5d59; --faint: #87867f; --faint-2: #b0aea5;
+  --border: #e8e6dc; --border-strong: #d8d4c7; --accent: #d97757; --accent-hover: #c15f3f; --blue: #6a8fbf;
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; }
+body { font-family: var(--font-sans); color: var(--text); font-size: 14px; line-height: 1.6; padding: 16px 18px 14px; -webkit-font-smoothing: antialiased; }
+code { font-family: var(--font-mono); font-size: .88em; background: var(--bg-soft); padding: 1px 5px; border-radius: 4px; }
+.bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.btn { border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); border-radius: 999px; padding: 4px 14px; font: 500 12.5px var(--font-sans); cursor: pointer; transition: background .2s, border-color .2s; white-space: nowrap; }
+.btn:hover { background: var(--bg-soft); }
+.btn.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.btn:disabled { opacity: .4; cursor: not-allowed; }
+.btn:disabled:hover { background: var(--bg); }
+.dots { display: flex; gap: 5px; margin-left: 4px; }
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); cursor: pointer; }
+.dots i.on { background: var(--accent); }
+.count { margin-left: auto; font: 500 12.5px var(--font-mono); color: var(--muted); }
+.grid { display: grid; grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr); gap: 14px; align-items: start; }
+@media (max-width: 640px) { .grid { grid-template-columns: minmax(0, 1fr); } .count { margin-left: 0; } .note { min-height: 96px; } }
+pre { margin: 0; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 0; font: 12px/1.75 var(--font-mono); color: var(--faint); overflow-x: auto; }
+pre span { display: block; padding: 0 12px; white-space: pre; border-left: 3px solid transparent; transition: background .2s, color .2s; }
+pre span.hl { background: #fbeee8; color: var(--text); border-left-color: var(--accent); }
+pre span.done { color: var(--text-soft); }
+svg { width: 100%; display: block; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-family: var(--font-sans); }
+.note { margin-top: 12px; font-size: 13.5px; line-height: 1.7; color: var(--text-soft); min-height: 70px; }
+.note b { font-weight: 600; color: var(--text); }
+</style>
+</head>
+<body>
+<div class="bar">
+  <button class="btn" id="prev">上一步</button>
+  <button class="btn on" id="next">下一步</button>
+  <div class="dots" id="dots"></div>
+  <span class="count" id="count"></span>
+</div>
+<div class="grid">
+  <pre id="code"></pre>
+  <svg id="d" viewBox="0 0 360 262" role="img" aria-label="父进程、子进程的文件描述符和 pty 的两头"></svg>
+</div>
+<div class="note" id="note"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const CODE = [
+    'master, slave = os.openpty()',
+    'ioctl(master, TIOCSWINSZ, 24×40)',
+    'pid = os.fork()',
+    'if pid == 0:',
+    '    os.close(master)',
+    '    os.setsid()',
+    '    ioctl(slave, TIOCSCTTY, 0)',
+    '    for fd in (0, 1, 2):',
+    '        os.dup2(slave, fd)',
+    '    os.close(slave)',
+    '    os.execvp("ls", ["ls", "/"])',
+    'os.close(slave)',
+    'data = os.read(master, 1024)',
+  ];
+  const T3 = 'ttys003', M = 'master', S = 'slave';
+  const base = { pfd: [T3, T3, T3], cfd: null, pty: false, size: false, child: 'python3', split: false, ctty: null, flow: false };
+  const STEPS = [
+    { hl: [], s: {}, note: '在你的终端里运行 <code>python3 mini.py ls /</code>。现在只有一个进程，它的 0、1、2 都指向你的终端 <code>/dev/ttys003</code>，这个终端也是它所在会话的控制终端。' },
+    { hl: [0], s: { pty: true, pfd: [T3, T3, T3, M, S] }, note: '<b>openpty</b>：内核新建一对 pty。父进程多了两个文件描述符，3 是 master，4 是 slave，也就是设备 <code>/dev/ttys005</code>。' },
+    { hl: [1], s: { pty: true, size: true, pfd: [T3, T3, T3, M, S] }, note: '<b>TIOCSWINSZ</b>：告诉 pty 窗口是 24 行 40 列。这个尺寸记在 pty 上，后面 ls 问窗口多宽，问到的就是它。' },
+    { hl: [2], s: { pty: true, size: true, pfd: [T3, T3, T3, M, S], cfd: [T3, T3, T3, M, S] }, note: '<b>fork</b>：复制出一个子进程。文件描述符表原样复制一份，子进程也拿着 master 和 slave，和父进程在同一个会话里。' },
+    { hl: [4], s: { pty: true, size: true, pfd: [T3, T3, T3, M, S], cfd: [T3, T3, T3, null, S] }, note: '子进程关掉 master。master 只留给父进程，子进程以后只和 slave 打交道。' },
+    { hl: [5], s: { pty: true, size: true, split: true, pfd: [T3, T3, T3, M, S], cfd: [T3, T3, T3, null, S] }, note: '<b>setsid</b>：子进程离开父进程的会话，自己开一个新会话 B。新会话还没有控制终端。它的 0、1、2 虽然还指着 ttys003，但那已经不是它的控制终端了。' },
+    { hl: [6], s: { pty: true, size: true, split: true, ctty: true, pfd: [T3, T3, T3, M, S], cfd: [T3, T3, T3, null, S] }, note: '<b>TIOCSCTTY</b>：把 slave 认作会话 B 的控制终端。从现在起，往 master 写一个 <code>0x03</code>，SIGINT 会发给会话 B 的前台进程；子进程打开 <code>/dev/tty</code>，打开的就是 ttys005。' },
+    { hl: [7, 8, 9], s: { pty: true, size: true, split: true, ctty: true, pfd: [T3, T3, T3, M, S], cfd: [S, S, S] }, note: '<b>dup2</b>：子进程的 0、1、2 全部改成指向 slave，再关掉原来的 4。这时子进程手里只剩这三个，都是 slave。' },
+    { hl: [10], s: { pty: true, size: true, split: true, ctty: true, child: 'ls', pfd: [T3, T3, T3, M, S], cfd: [S, S, S] }, note: '<b>exec</b>：子进程换成 ls。程序换了，文件描述符和会话都不变。ls 一启动就检查 <code>isatty(1)</code>，得到 True，再问窗口宽度，得到 40 列，于是按两栏输出。' },
+    { hl: [11, 12], s: { pty: true, size: true, split: true, ctty: true, child: 'ls', pfd: [T3, T3, T3, M], cfd: [S, S, S], flow: true }, note: '父进程关掉自己那份 slave，只留 master，然后一直读。ls 写进 slave 的字节经过 line discipline（<code>\\n</code> 在这里变成 <code>\\r\\n</code>），从 master 读出来，被父进程打印。' },
+  ];
+
+  const COL = { [T3]: '#87867f', [M]: '#d97757', [S]: '#6a8fbf' };
+  const NAME = { [T3]: 'ttys003（你的终端）', [M]: 'master', [S]: 'slave' };
+  const PX = 14, PW = 162, ROW = 14;
+  const MY = 80, SY = 196, KX = 230, KW = 124;
+
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  function procBox(x, y, title, fds, node) {
+    const h = 28 + 5 * ROW;
+    let s = `<rect x="${x}" y="${y}" width="${PW}" height="${h}" rx="6" fill="#fff" stroke="#d8d4c7"/>`
+      + `<text x="${x + 10}" y="${y + 18}" font-size="11.5" font-weight="600" fill="#141413">${title}</text>`;
+    for (let i = 0; i < 5; i++) {
+      const fy = y + 34 + i * ROW;
+      const tgt = fds && fds[i];
+      if (!tgt) {
+        if (fds && i < 3) s += `<text x="${x + 10}" y="${fy}" font-size="10.5" fill="#b0aea5" font-family="ui-monospace, Menlo, monospace">fd ${i}</text>`;
+        continue;
+      }
+      s += `<text x="${x + 10}" y="${fy}" font-size="10.5" fill="#3d3c38" font-family="ui-monospace, Menlo, monospace">fd ${i}</text>`
+        + `<text x="${x + 44}" y="${fy}" font-size="10.5" fill="${COL[tgt]}" font-weight="${tgt === T3 ? 400 : 600}">→ ${NAME[tgt]}</text>`;
+      if (tgt !== T3) {
+        const sx = x + PW, sy = fy - 3.5, ty = tgt === M ? MY : SY;
+        s += `<path d="M ${sx} ${sy} C ${sx + 30} ${sy}, ${KX - 30} ${ty}, ${KX} ${ty}" fill="none" stroke="${COL[tgt]}" stroke-width="1.3" opacity=".75"/>`;
+        node.push(tgt);
+      }
+    }
+    return s;
+  }
+
+  function draw(i) {
+    const st = { ...base, ...STEPS[i].s };
+    let s = '';
+    const pY = 26, cY = 150;
+    // 会话框
+    if (!st.split) {
+      const h = st.cfd ? 250 : 126;
+      s += `<rect x="6" y="6" width="${PW + 20}" height="${h}" rx="8" fill="none" stroke="#b0aea5" stroke-dasharray="4 3"/>`
+        + `<text x="14" y="19" font-size="10" fill="#87867f">会话 A · 控制终端 ttys003</text>`;
+    } else {
+      s += `<rect x="6" y="6" width="${PW + 20}" height="126" rx="8" fill="none" stroke="#b0aea5" stroke-dasharray="4 3"/>`
+        + `<text x="14" y="19" font-size="10" fill="#87867f">会话 A · 控制终端 ttys003</text>`
+        + `<rect x="6" y="136" width="${PW + 20}" height="120" rx="8" fill="${st.ctty ? '#f3f6fb' : 'none'}" stroke="${st.ctty ? '#6a8fbf' : '#b0aea5'}" stroke-dasharray="4 3"/>`
+        + `<text x="14" y="${cY - 1}" font-size="10" fill="${st.ctty ? '#6a8fbf' : '#87867f'}" font-weight="${st.ctty ? 600 : 400}">会话 B · 控制终端 ${st.ctty ? 'ttys005' : '无'}</text>`;
+    }
+    // pty
+    if (st.pty) {
+      s += `<rect x="${KX - 8}" y="40" width="${KW + 4}" height="196" rx="8" fill="#fff" stroke="#d8d4c7"/>`
+        + `<text x="${KX + KW / 2 - 6}" y="56" font-size="10.5" fill="#87867f" text-anchor="middle">pty（内核）</text>`
+        + `<rect x="${KX}" y="${MY - 13}" width="${KW - 12}" height="26" rx="5" fill="#fbeee8" stroke="#d97757"/>`
+        + `<text x="${KX + 10}" y="${MY + 4}" font-size="11.5" font-weight="600" fill="#c15f3f">master</text>`
+        + `<rect x="${KX + 14}" y="${(MY + SY) / 2 - 14}" width="${KW - 40}" height="28" rx="5" fill="#f0eee6"/>`
+        + `<text x="${KX + KW / 2 - 6}" y="${(MY + SY) / 2 + 4}" font-size="10.5" fill="#5e5d59" text-anchor="middle">line discipline</text>`
+        + `<line x1="${KX + KW / 2 - 6}" y1="${MY + 13}" x2="${KX + KW / 2 - 6}" y2="${(MY + SY) / 2 - 14}" stroke="#d8d4c7" stroke-width="2"/>`
+        + `<line x1="${KX + KW / 2 - 6}" y1="${(MY + SY) / 2 + 14}" x2="${KX + KW / 2 - 6}" y2="${SY - 13}" stroke="#d8d4c7" stroke-width="2"/>`
+        + `<rect x="${KX}" y="${SY - 13}" width="${KW - 12}" height="26" rx="5" fill="#eef3f9" stroke="#6a8fbf"/>`
+        + `<text x="${KX + 10}" y="${SY + 4}" font-size="11.5" font-weight="600" fill="#4f74a6">slave</text>`
+        + `<text x="${KX + KW - 18}" y="${SY + 4}" font-size="9.5" fill="#6a8fbf" text-anchor="end" font-family="ui-monospace, Menlo, monospace">ttys005</text>`;
+      if (st.size) s += `<text x="${KX + KW - 18}" y="${MY + 4}" font-size="9.5" fill="#c15f3f" text-anchor="end">24×40</text>`;
+      if (st.ctty) s += `<text x="${KX + KW / 2 - 6}" y="${SY + 28}" font-size="9.5" fill="#6a8fbf" text-anchor="middle">会话 B 的控制终端</text>`;
+    } else {
+      s += `<text x="${KX + KW / 2 - 6}" y="140" font-size="10.5" fill="#b0aea5" text-anchor="middle">（还没有 pty）</text>`;
+    }
+    const nodes = [];
+    s += procBox(PX, pY, '父进程 · python3 mini.py', st.pfd, nodes);
+    if (st.cfd) s += procBox(PX, cY + 6, `子进程 · ${st.child}`, st.cfd, nodes);
+    if (st.flow) {
+      const p1 = `M ${KX + 30} ${SY - 13} L ${KX + 30} ${MY + 13}`;
+      s += `<circle r="3.5" fill="#d97757"><animateMotion dur="1.6s" repeatCount="indefinite" path="${p1}"/></circle>`
+        + `<text x="${KX + 36}" y="${SY - 20}" font-size="9" fill="#5e5d59">ls 的输出</text>`;
+    }
+    $('d').innerHTML = s;
+
+    $('code').innerHTML = CODE.map((c, k) => {
+      const hl = STEPS[i].hl.includes(k);
+      const done = STEPS.slice(0, i).some((x) => x.hl.includes(k));
+      return `<span class="${hl ? 'hl' : done ? 'done' : ''}">${esc(c) || ' '}</span>`;
+    }).join('');
+    $('note').innerHTML = STEPS[i].note;
+    $('count').textContent = `第 ${i} / ${STEPS.length - 1} 步`;
+    $('prev').disabled = i === 0;
+    $('next').disabled = i === STEPS.length - 1;
+    [...$('dots').children].forEach((d, k) => d.classList.toggle('on', k === i));
+  }
+
+  let cur = 0;
+  STEPS.forEach((_, k) => { const d = document.createElement('i'); d.onclick = () => { cur = k; draw(cur); }; $('dots').appendChild(d); });
+  $('prev').onclick = () => { if (cur > 0) draw(--cur); };
+  $('next').onclick = () => { if (cur < STEPS.length - 1) draw(++cur); };
+  draw(0);
+})();
+</script>
+</body>
+</html>
