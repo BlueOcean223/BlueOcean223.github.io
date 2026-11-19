@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>公私钥的两种基本用法：保密 vs 验真</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+:root {
+  --bg: #faf9f5; --bg-soft: #f0eee6; --text: #141413; --text-soft: #3d3c38;
+  --muted: #5e5d59; --faint: #87867f; --border: #e8e6dc; --border-strong: #d8d4c7;
+  --accent: #d97757; --blue: #6a8fbf; --green: #4e8a6b;
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; }
+body {
+  font-family: var(--font-sans); color: var(--text); font-size: 14px;
+  line-height: 1.6; padding: 16px 18px 14px; -webkit-font-smoothing: antialiased;
+}
+.bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.tab {
+  border: 1px solid var(--border-strong); background: var(--bg); color: var(--text-soft);
+  border-radius: 999px; padding: 5px 14px; font: 500 12.5px var(--font-sans);
+  cursor: pointer; transition: all .18s;
+}
+.tab:hover { background: var(--bg-soft); }
+.tab.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.badge-hint {
+  margin-left: auto; font-size: 12px; color: var(--muted); font-family: var(--font-mono);
+}
+@media (max-width: 640px) { .badge-hint { margin-left: 0; } }
+svg {
+  width: 100%; display: block; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 8px; font-family: var(--font-sans);
+}
+.cards {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px;
+}
+@media (max-width: 640px) { .cards { grid-template-columns: minmax(0, 1fr); } }
+.card {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px 12px; font-size: 12.5px; line-height: 1.55; color: var(--text-soft);
+}
+.card b { display: block; font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 3px; }
+code {
+  font-family: var(--font-mono); font-size: .88em; background: var(--bg-soft);
+  padding: 1px 5px; border-radius: 4px;
+}
+</style>
+</head>
+<body>
+<div class="bar">
+  <button class="tab on" data-mode="encrypt">用法一：保密（公钥加密 → 私钥解密）</button>
+  <button class="tab" data-mode="sign">用法二：验真（私钥签名 → 公钥验签）</button>
+  <span class="badge-hint" id="hint">目标：防偷看</span>
+</div>
+
+<svg id="diagram" viewBox="0 0 680 220" role="img" aria-label="公私钥两种用法对比图"></svg>
+
+<div class="cards" id="cards"></div>
+
+<script>
+(() => {
+  const MODES = {
+    encrypt: {
+      hint: '目标：防偷看（机密性）',
+      leftTitle: '发送方 Alice',
+      leftSub: '只需要接收方的公钥',
+      leftAction: '用 Bob 公钥锁定数据',
+      leftKeyLabel: 'Bob 公钥（公开）',
+      leftKeyColor: '#6a8fbf',
+      wireTop: '密文 / 协商参数（截获也解不开）',
+      wireBottom: '实际工程：通常只加密对称会话密钥',
+      rightTitle: '接收方 Bob',
+      rightSub: '本地保管私钥，永不离开设备',
+      rightAction: '用 Bob 私钥解开数据',
+      rightKeyLabel: 'Bob 私钥（保密）',
+      rightKeyColor: '#d97757',
+      resultLabel: '得到明文 / 会话密钥',
+      resultColor: '#4e8a6b',
+      cards: [
+        { k: '谁能执行操作？', v: '<b>任何人</b>都能用公钥加密发消息给 Bob；但只有持有私钥的 Bob 本人能解密。' },
+        { k: '防得住什么？', v: '防止网络传输被窃听。注意：它本身<b>不验证</b>发件人是谁（任何人都能拿公钥加密）。' },
+        { k: '现实协议怎么用？', v: '很少直接用非对称加密整份正文，而是用 <code>RSA-OAEP</code> 或 <code>ECDHE</code> 保护一把临时的 <code>AES</code> 对称密钥。' }
+      ]
+    },
+    sign: {
+      hint: '目标：防冒充 + 防篡改（真实性 & 完整性）',
+      leftTitle: '签发方 Alice',
+      leftSub: '本地保管私钥，永不离开设备',
+      leftAction: '对 Hash(消息) 生成签名',
+      leftKeyLabel: 'Alice 私钥（保密）',
+      leftKeyColor: '#d97757',
+      wireTop: '原始消息（可明文） + 数字签名',
+      wireBottom: '签名不是“加密消息”，而是数学证明',
+      rightTitle: '任意验证方 Bob / 服务',
+      rightSub: '只需要签发方的公钥',
+      rightAction: '用 Alice 公钥校验证明',
+      rightKeyLabel: 'Alice 公钥（公开）',
+      rightKeyColor: '#6a8fbf',
+      resultLabel: '输出：True / False',
+      resultColor: '#4e8a6b',
+      cards: [
+        { k: '谁能执行操作？', v: '只有持有私钥的 Alice 能生成签名；<b>任何人</b>都能拿公钥验证签名是否合法。' },
+        { k: '防得住什么？', v: '消息改一个字节、或换个人冒充签发，验签都会立刻失败。适合向第三方公开举证。' },
+        { k: '现实协议怎么用？', v: 'SSH 登录挑战、HTTPS 证书链、<code>RS256/EdDSA</code> JWT、Git Commit 签名全都在用这个模式。' }
+      ]
+    }
+  };
+
+  const svg = document.getElementById('diagram');
+  const cardsEl = document.getElementById('cards');
+  const hintEl = document.getElementById('hint');
+  const tabs = document.querySelectorAll('.tab');
+
+  function esc(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function render(key) {
+    const m = MODES[key];
+    hintEl.textContent = m.hint;
+    tabs.forEach((b) => b.classList.toggle('on', b.dataset.mode === key));
+
+    svg.innerHTML = `
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#5e5d59"/>
+        </marker>
+      </defs>
+
+      <!-- Left actor -->
+      <rect x="20" y="22" width="190" height="176" rx="8" fill="#fff" stroke="#d8d4c7"/>
+      <text x="34" y="46" font-size="13" font-weight="600" fill="#141413">${esc(m.leftTitle)}</text>
+      <text x="34" y="64" font-size="11" fill="#5e5d59">${esc(m.leftSub)}</text>
+
+      <rect x="34" y="82" width="162" height="36" rx="6" fill="#faf9f5" stroke="${m.leftKeyColor}" stroke-width="1.4"/>
+      <circle cx="48" cy="100" r="5" fill="${m.leftKeyColor}"/>
+      <text x="60" y="104" font-size="11.5" font-weight="600" fill="#141413">${esc(m.leftKeyLabel)}</text>
+
+      <rect x="34" y="132" width="162" height="48" rx="6" fill="#f0eee6"/>
+      <text x="115" y="153" text-anchor="middle" font-size="11.5" font-weight="500" fill="#141413">${esc(m.leftAction)}</text>
+      <text x="115" y="170" text-anchor="middle" font-size="10.5" fill="#5e5d59">${key === 'encrypt' ? '明文 → 密文' : '消息 → (消息, 签名)'}</text>
+
+      <!-- Middle network channel -->
+      <line x1="216" y1="108" x2="462" y2="108" stroke="#5e5d59" stroke-width="1.8" marker-end="url(#arr)"/>
+      <rect x="234" y="66" width="212" height="30" rx="15" fill="#fff" stroke="#d8d4c7"/>
+      <text x="340" y="85" text-anchor="middle" font-size="11" font-weight="500" fill="#141413">${esc(m.wireTop)}</text>
+
+      <text x="340" y="132" text-anchor="middle" font-size="11" fill="#87867f">不可信网络（可能被窃听）</text>
+      <rect x="236" y="148" width="208" height="34" rx="6" fill="#f0eee6" stroke="#e8e6dc"/>
+      <text x="340" y="169" text-anchor="middle" font-size="11" fill="#3d3c38">${esc(m.wireBottom)}</text>
+
+      <!-- Right actor -->
+      <rect x="470" y="22" width="190" height="176" rx="8" fill="#fff" stroke="#d8d4c7"/>
+      <text x="484" y="46" font-size="13" font-weight="600" fill="#141413">${esc(m.rightTitle)}</text>
+      <text x="484" y="64" font-size="11" fill="#5e5d59">${esc(m.rightSub)}</text>
+
+      <rect x="484" y="82" width="162" height="36" rx="6" fill="#faf9f5" stroke="${m.rightKeyColor}" stroke-width="1.4"/>
+      <circle cx="498" cy="100" r="5" fill="${m.rightKeyColor}"/>
+      <text x="510" y="104" font-size="11.5" font-weight="600" fill="#141413">${esc(m.rightKeyLabel)}</text>
+
+      <rect x="484" y="132" width="162" height="48" rx="6" fill="#f0eee6"/>
+      <text x="565" y="153" text-anchor="middle" font-size="11.5" font-weight="500" fill="#141413">${esc(m.rightAction)}</text>
+      <text x="565" y="170" text-anchor="middle" font-size="11" font-weight="600" fill="${m.resultColor}">${esc(m.resultLabel)}</text>
+    `;
+
+    cardsEl.innerHTML = m.cards.map((c) => `
+      <div class="card">
+        <b>${c.k}</b>
+        <div>${c.v}</div>
+      </div>
+    `).join('');
+  }
+
+  tabs.forEach((b) => b.addEventListener('click', () => render(b.dataset.mode)));
+  render('encrypt');
+})();
+</script>
+</body>
+</html>

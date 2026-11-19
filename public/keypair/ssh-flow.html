@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SSH 登录里的两对非对称密钥</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+:root {
+  --bg: #faf9f5; --bg-soft: #f0eee6; --text: #141413; --text-soft: #3d3c38;
+  --muted: #5e5d59; --faint: #87867f; --border: #e8e6dc; --border-strong: #d8d4c7;
+  --accent: #d97757; --blue: #6a8fbf; --green: #4e8a6b;
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; }
+body {
+  font-family: var(--font-sans); color: var(--text); font-size: 14px;
+  line-height: 1.6; padding: 16px 18px 14px; -webkit-font-smoothing: antialiased;
+}
+code {
+  font-family: var(--font-mono); font-size: .88em; background: var(--bg-soft);
+  padding: 1px 5px; border-radius: 4px;
+}
+.bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.btn {
+  border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
+  border-radius: 999px; padding: 4px 14px; font: 500 12.5px var(--font-sans);
+  cursor: pointer; transition: background .18s;
+}
+.btn:hover { background: var(--bg-soft); }
+.btn.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.btn:disabled { opacity: .4; cursor: not-allowed; }
+.dots { display: flex; gap: 6px; margin-left: 4px; }
+.dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); cursor: pointer; }
+.dots i.on { background: var(--accent); }
+.count { margin-left: auto; font: 500 12.5px var(--font-mono); color: var(--muted); }
+.grid { display: grid; grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.12fr); gap: 14px; align-items: start; }
+@media (max-width: 660px) { .grid { grid-template-columns: minmax(0, 1fr); } .count { margin-left: 0; } }
+.steps {
+  border: 1px solid var(--border); background: var(--bg); border-radius: 8px; padding: 6px 0;
+}
+.step-item {
+  padding: 7px 12px; border-left: 3px solid transparent; cursor: pointer;
+  font-size: 12.5px; color: var(--faint); transition: all .15s;
+}
+.step-item:hover { color: var(--text-soft); }
+.step-item.done { color: var(--text-soft); }
+.step-item.hl { background: #fbeee8; color: var(--text); border-left-color: var(--accent); font-weight: 500; }
+.step-item small { display: block; font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin-top: 1px; }
+svg {
+  width: 100%; display: block; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 8px; font-family: var(--font-sans);
+}
+.note {
+  margin-top: 12px; font-size: 13.5px; line-height: 1.7; color: var(--text-soft); min-height: 62px;
+}
+.note b { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <button class="btn" id="prev">上一步</button>
+  <button class="btn on" id="next">下一步</button>
+  <div class="dots" id="dots"></div>
+  <span class="count" id="count"></span>
+</div>
+
+<div class="grid">
+  <div class="steps" id="steps"></div>
+  <svg id="svg" viewBox="0 0 400 296" role="img" aria-label="SSH 双向身份认证与密钥协商流程"></svg>
+</div>
+
+<div class="note" id="note"></div>
+
+<script>
+(() => {
+  const STEPS = [
+    {
+      title: '1. 双方各自持有一对密钥',
+      sub: 'User Key Pair vs Host Key Pair',
+      note: '很多人以为 SSH 只有本地那一对 <code>id_ed25519</code>。其实服务器也有自己的一对主机密钥（<code>/etc/ssh/ssh_host_ed25519_key</code>）。两者各管各的：主机密钥防假冒服务器，用户密钥防假冒登录者。',
+      phase: 'init'
+    },
+    {
+      title: '2. 临时密钥交换 + 服务器证明自己',
+      sub: 'ECDH 协商会话密钥 & Host Key 签名',
+      note: '双方先用临时 <code>curve25519</code> 算出本次连接的对称加密密钥，并得到一个唯一的 <code>session_id</code>。接着服务器用<b>主机私钥</b>对握手摘要签名，把主机公钥和签名一起发给客户端。',
+      phase: 'host-auth'
+    },
+    {
+      title: '3. 客户端翻看 known_hosts 验真',
+      sub: 'TOFU 信任模型（Trust On First Use）',
+      note: '客户端用收到的主机公钥验签，并比对本地 <code>~/.ssh/known_hosts</code>。首次连接会问你是否信任该指纹；如果以后连接发现公钥变了，SSH 会立刻发出红字警告，防止中间人劫持。',
+      phase: 'known-hosts'
+    },
+    {
+      title: '4. 客户端提交公钥试探 + 本地签名挑战',
+      sub: 'ssh-agent 握着私钥，私钥不出本机',
+      note: '确认服务器是真的后，客户端先报上 <code>id_ed25519.pub</code> 询问是否允许登录。服务器在 <code>authorized_keys</code> 找到它之后，客户端就请求本地 <code>ssh-agent</code> 用<b>用户私钥</b>签名（包含 <code>session_id</code>、用户名等）。',
+      phase: 'user-sign'
+    },
+    {
+      title: '5. 服务器用 authorized_keys 验签放行',
+      sub: '签名绑定 session_id，嗅探也无法重放',
+      note: '服务器用 <code>~/.ssh/authorized_keys</code> 里的用户公钥验证签名。因为签名内容里嵌着本次连接的 <code>session_id</code>，就算攻击者截获了这份签名，换条连接也完全没法复用。验证通过，Shell 会话开启。',
+      phase: 'allow'
+    }
+  ];
+
+  let idx = 0;
+  const stepsEl = document.getElementById('steps');
+  const svg = document.getElementById('svg');
+  const noteEl = document.getElementById('note');
+  const countEl = document.getElementById('count');
+  const dotsEl = document.getElementById('dots');
+  const prevBtn = document.getElementById('prev');
+  const nextBtn = document.getElementById('next');
+
+  function render() {
+    stepsEl.innerHTML = STEPS.map((s, i) => `
+      <div class="step-item ${i === idx ? 'hl' : i < idx ? 'done' : ''}" data-i="${i}">
+        ${s.title}
+        <small>${s.sub}</small>
+      </div>
+    `).join('');
+
+    dotsEl.innerHTML = STEPS.map((_, i) => `<i class="${i === idx ? 'on' : ''}" data-i="${i}"></i>`).join('');
+    countEl.textContent = `${idx + 1} / ${STEPS.length}`;
+    noteEl.innerHTML = STEPS[idx].note;
+    prevBtn.disabled = idx === 0;
+    nextBtn.disabled = idx === STEPS.length - 1;
+
+    const p = STEPS[idx].phase;
+    const hostActive = p === 'host-auth' || p === 'known-hosts';
+    const userActive = p === 'user-sign' || p === 'allow';
+
+    svg.innerHTML = `
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#5e5d59"/>
+        </marker>
+        <marker id="arr-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#d97757"/>
+        </marker>
+      </defs>
+
+      <!-- Client box -->
+      <rect x="14" y="14" width="152" height="268" rx="8" fill="#fff" stroke="#d8d4c7"/>
+      <text x="26" y="34" font-size="12.5" font-weight="600" fill="#141413">你的电脑 (Client)</text>
+
+      <rect x="24" y="48" width="132" height="46" rx="6" fill="${p === 'user-sign' ? '#fbeee8' : '#faf9f5'}" stroke="${p === 'user-sign' ? '#d97757' : '#e8e6dc'}"/>
+      <text x="32" y="65" font-size="11" font-weight="600" fill="#d97757">用户私钥 (保密)</text>
+      <text x="32" y="81" font-size="10" fill="#5e5d59">~/.ssh/id_ed25519</text>
+
+      <rect x="24" y="102" width="132" height="36" rx="6" fill="${p === 'user-sign' ? '#fbeee8' : '#f0eee6'}" stroke="${p === 'user-sign' ? '#d97757' : '#e8e6dc'}"/>
+      <text x="90" y="124" text-anchor="middle" font-size="10.5" font-weight="500" fill="#141413">ssh-agent (内存中签名)</text>
+
+      <rect x="24" y="150" width="132" height="54" rx="6" fill="${p === 'known-hosts' ? '#eef5f1' : '#faf9f5'}" stroke="${p === 'known-hosts' ? '#4e8a6b' : '#e8e6dc'}"/>
+      <text x="32" y="168" font-size="11" font-weight="600" fill="#6a8fbf">known_hosts</text>
+      <text x="32" y="183" font-size="10" fill="#5e5d59">记录过的主机公钥</text>
+      <text x="32" y="196" font-size="10" fill="${p === 'known-hosts' ? '#4e8a6b' : '#87867f'}">${p === 'known-hosts' ? '✓ 验签通过，信任主机' : '首次连接靠人工确认'}</text>
+
+      <rect x="24" y="216" width="132" height="52" rx="6" fill="#f0eee6"/>
+      <text x="90" y="238" text-anchor="middle" font-size="10.5" font-weight="600" fill="#141413">加密通道 (AES/ChaCha20)</text>
+      <text x="90" y="255" text-anchor="middle" font-size="10" fill="#5e5d59">${p === 'init' ? '等待 ECDH 协商' : '已绑定 session_id'}</text>
+
+      <!-- Server box -->
+      <rect x="234" y="14" width="152" height="268" rx="8" fill="#fff" stroke="#d8d4c7"/>
+      <text x="246" y="34" font-size="12.5" font-weight="600" fill="#141413">目标服务器 (Server)</text>
+
+      <rect x="244" y="48" width="132" height="46" rx="6" fill="${p === 'host-auth' ? '#fbeee8' : '#faf9f5'}" stroke="${p === 'host-auth' ? '#d97757' : '#e8e6dc'}"/>
+      <text x="252" y="65" font-size="11" font-weight="600" fill="#d97757">主机私钥 (保密)</text>
+      <text x="252" y="81" font-size="10" fill="#5e5d59">/etc/ssh/ssh_host_*</text>
+
+      <rect x="244" y="150" width="132" height="54" rx="6" fill="${p === 'allow' ? '#eef5f1' : '#faf9f5'}" stroke="${p === 'allow' ? '#4e8a6b' : '#e8e6dc'}"/>
+      <text x="252" y="168" font-size="11" font-weight="600" fill="#6a8fbf">authorized_keys</text>
+      <text x="252" y="183" font-size="10" fill="#5e5d59">允许登录的用户公钥</text>
+      <text x="252" y="196" font-size="10" fill="${p === 'allow' ? '#4e8a6b' : '#87867f'}">${p === 'allow' ? '✓ 验签通过，放行登录' : '提前写入 ~/.ssh/'}</text>
+
+      <rect x="244" y="216" width="132" height="52" rx="6" fill="#f0eee6"/>
+      <text x="310" y="238" text-anchor="middle" font-size="10.5" font-weight="600" fill="#141413">sshd 守护进程</text>
+      <text x="310" y="255" text-anchor="middle" font-size="10" fill="${p === 'allow' ? '#4e8a6b' : '#5e5d59'}">${p === 'allow' ? '→ 启动交互式 Shell' : '等待双向认证完成'}</text>
+
+      <!-- Arrows between Client & Server -->
+      <!-- Host auth arrow (Right -> Left) -->
+      <line x1="234" y1="88" x2="170" y2="88" stroke="${hostActive ? '#d97757' : '#d8d4c7'}" stroke-width="${hostActive ? 2 : 1.2}" marker-end="${hostActive ? 'url(#arr-acc)' : 'url(#arr)'}"/>
+      <text x="200" y="79" text-anchor="middle" font-size="9.5" font-weight="${hostActive ? '600' : '400'}" fill="${hostActive ? '#d97757' : '#87867f'}">Host 公钥+签名</text>
+
+      <!-- Session key line -->
+      <line x1="166" y1="242" x2="234" y2="242" stroke="${p !== 'init' ? '#4e8a6b' : '#d8d4c7'}" stroke-width="1.5" stroke-dasharray="${p !== 'init' ? 'none' : '4 3'}"/>
+      <text x="200" y="234" text-anchor="middle" font-size="9.5" fill="${p !== 'init' ? '#4e8a6b' : '#87867f'}">ECDH 会话密钥</text>
+
+      <!-- User auth arrow (Left -> Right) -->
+      <line x1="166" y1="162" x2="230" y2="162" stroke="${userActive ? '#d97757' : '#d8d4c7'}" stroke-width="${userActive ? 2 : 1.2}" marker-end="${userActive ? 'url(#arr-acc)' : 'url(#arr)'}"/>
+      <text x="200" y="148" text-anchor="middle" font-size="9.5" font-weight="${userActive ? '600' : '400'}" fill="${userActive ? '#d97757' : '#87867f'}">签名(session_id)</text>
+    `;
+
+    stepsEl.querySelectorAll('.step-item').forEach((el) => {
+      el.addEventListener('click', () => { idx = Number(el.dataset.i); render(); });
+    });
+    dotsEl.querySelectorAll('i').forEach((el) => {
+      el.addEventListener('click', () => { idx = Number(el.dataset.i); render(); });
+    });
+  }
+
+  prevBtn.addEventListener('click', () => { if (idx > 0) { idx--; render(); } });
+  nextBtn.addEventListener('click', () => { if (idx < STEPS.length - 1) { idx++; render(); } });
+  render();
+})();
+</script>
+</body>
+</html>
