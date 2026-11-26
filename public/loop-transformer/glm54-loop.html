@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>GLM-5.4 单次前向的 5 个阶段与三项工程改造</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+:root {
+  --bg: #faf9f5; --bg-soft: #f0eee6; --text: #141413; --text-soft: #3d3c38;
+  --muted: #5e5d59; --faint: #87867f; --border: #e8e6dc; --border-strong: #d8d4c7;
+  --accent: #d97757; --blue: #6a8fbf; --green: #4e8a6b;
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; }
+body {
+  font-family: var(--font-sans); color: var(--text); font-size: 14px;
+  line-height: 1.6; padding: 16px 18px 14px; -webkit-font-smoothing: antialiased;
+}
+code {
+  font-family: var(--font-mono); font-size: .88em; background: var(--bg-soft);
+  padding: 1px 5px; border-radius: 4px;
+}
+.bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.btn {
+  border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
+  border-radius: 999px; padding: 4px 14px; font: 500 12.5px var(--font-sans);
+  cursor: pointer; transition: background .18s;
+}
+.btn:hover { background: var(--bg-soft); }
+.btn.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.btn:disabled { opacity: .4; cursor: not-allowed; }
+.dots { display: flex; gap: 6px; margin-left: 4px; }
+.dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); cursor: pointer; }
+.dots i.on { background: var(--accent); }
+.count { margin-left: auto; font: 500 12.5px var(--font-mono); color: var(--muted); }
+.grid { display: grid; grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.12fr); gap: 14px; align-items: start; }
+@media (max-width: 660px) { .grid { grid-template-columns: minmax(0, 1fr); } .count { margin-left: 0; } }
+.steps {
+  border: 1px solid var(--border); background: var(--bg); border-radius: 8px; padding: 6px 0;
+}
+.step-item {
+  padding: 7px 12px; border-left: 3px solid transparent; cursor: pointer;
+  font-size: 12.5px; color: var(--faint); transition: all .15s;
+}
+.step-item:hover { color: var(--text-soft); }
+.step-item.done { color: var(--text-soft); }
+.step-item.hl { background: #fbeee8; color: var(--text); border-left-color: var(--accent); font-weight: 500; }
+.step-item small { display: block; font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin-top: 1px; }
+svg {
+  width: 100%; display: block; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 8px; font-family: var(--font-sans);
+}
+.note {
+  margin-top: 12px; font-size: 13.5px; line-height: 1.7; color: var(--text-soft); min-height: 68px;
+}
+.note b { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <button class="btn" id="prev">上一步</button>
+  <button class="btn on" id="next">下一步</button>
+  <div class="dots" id="dots"></div>
+  <span class="count" id="count"></span>
+</div>
+
+<div class="grid">
+  <div class="steps" id="steps"></div>
+  <svg id="svg" viewBox="0 0 420 310" role="img" aria-label="GLM-5.4 前向循环与工程优化示意图"></svg>
+</div>
+
+<div class="note" id="note"></div>
+
+<script>
+(() => {
+  const STEPS = [
+    {
+      title: '1. 前段 26 层单次通过',
+      sub: 'Layers 1–26 · 沿用 GLM-5 基座权重',
+      note: 'GLM-5.4 并非从零预训练，而是基于 750B 的 <b>GLM-5 基座（共 78 层物理权重）</b>做继续训练改造。输入 token 先正常穿过前 26 层，完成词法、句法与基础语义表征。',
+      phase: 'pre'
+    },
+    {
+      title: '2. 中段 28 层第 1 轮：计算稀疏索引与 KV',
+      sub: 'Layers 27–54 (Pass 1) · MLA + DSA Indexer',
+      note: '进入中段 28 层第一轮。GLM-5 底座使用 <code>MLA</code>（低秩压缩 KV）配合 <code>DSA</code>（动态稀疏注意力）：轻量级 Lightning Indexer 从长达 1M 的历史上下文里挑出最相关的 <code>Top-k</code> 位置（索引），并生成这一轮的长程稀疏 KV Cache。',
+      phase: 'pass1'
+    },
+    {
+      title: '3. 逐 Token 门控更新并折返',
+      sub: 'Per-Token Gated Progressive Update',
+      note: '<b>难题一：直接把第 54 层输出塞回第 27 层，激活范数会爆炸或偏离下游分布。</b>GLM-5.4 在循环接口处引入逐 token 独立门控，动态决定每个 token 写回残差流的步长，让隐藏态平滑过渡到第二轮。',
+      phase: 'gate'
+    },
+    {
+      title: '4. 中段 28 层第 2 轮：双复用省显存与算力',
+      sub: 'Layers 27–54 (Pass 2) · 复用索引 + 混合 KV',
+      note: '<b>难题二与三：循环两遍如果存两份 1M KV Cache、跑两次 Indexer，推理根本跑不动。</b>第二轮直接<b>复用第一轮的稀疏注意力索引</b>（零额外索引开销），并且采用<b>混合 KV Cache</b>：长程历史复用第一轮的稀疏 KV，只为最近 <code>128 token</code> 滑动窗口保留第二轮新算的 KV。',
+      phase: 'pass2'
+    },
+    {
+      title: '5. 后段 24 层收口输出',
+      sub: 'Layers 55–78 · 累计 106 层有效计算深度',
+      note: '经过两轮隐式推敲后的隐藏态进入后 24 层，最终映射回词表预测下一个 token。物理权重依然是 78 层（750B 级部署成本），但实际经历了 <code>26 + 28×2 + 24 = 106</code> 层的前向计算。',
+      phase: 'post'
+    }
+  ];
+
+  let idx = 0;
+  const stepsEl = document.getElementById('steps');
+  const svg = document.getElementById('svg');
+  const noteEl = document.getElementById('note');
+  const countEl = document.getElementById('count');
+  const dotsEl = document.getElementById('dots');
+  const prevBtn = document.getElementById('prev');
+  const nextBtn = document.getElementById('next');
+
+  function render() {
+    stepsEl.innerHTML = STEPS.map((s, i) => `
+      <div class="step-item ${i === idx ? 'hl' : i < idx ? 'done' : ''}" data-i="${i}">
+        ${s.title}
+        <small>${s.sub}</small>
+      </div>
+    `).join('');
+
+    dotsEl.innerHTML = STEPS.map((_, i) => `<i class="${i === idx ? 'on' : ''}" data-i="${i}"></i>`).join('');
+    countEl.textContent = `${idx + 1} / ${STEPS.length}`;
+    noteEl.innerHTML = STEPS[idx].note;
+    prevBtn.disabled = idx === 0;
+    nextBtn.disabled = idx === STEPS.length - 1;
+
+    const p = STEPS[idx].phase;
+    const isPre = p === 'pre';
+    const isP1 = p === 'pass1';
+    const isGate = p === 'gate';
+    const isP2 = p === 'pass2';
+    const isPost = p === 'post';
+
+    svg.innerHTML = `
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#87867f"/>
+        </marker>
+        <marker id="arr-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#d97757"/>
+        </marker>
+        <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#6a8fbf"/>
+        </marker>
+        <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#4e8a6b"/>
+        </marker>
+      </defs>
+
+      <!-- Left column: Layer stack -->
+      <text x="20" y="24" font-size="11" font-weight="600" fill="#5e5d59">前向计算栈（78 物理层 → 106 步）</text>
+
+      <!-- Layers 1-26 -->
+      <rect x="20" y="34" width="176" height="44" rx="7"
+            fill="${isPre ? '#fbeee8' : '#fff'}" stroke="${isPre ? '#d97757' : '#d8d4c7'}" stroke-width="${isPre ? 1.8 : 1}"/>
+      <text x="32" y="53" font-size="11.5" font-weight="600" fill="#141413">Layers 1 – 26（26 层）</text>
+      <text x="32" y="69" font-size="10" fill="#5e5d59">单次通过 · 基础表征</text>
+
+      <line x1="108" y1="78" x2="108" y2="96" stroke="${isPre || isP1 ? '#d97757' : '#b0aea5'}" stroke-width="1.6" marker-end="${isPre || isP1 ? 'url(#arr-acc)' : 'url(#arr)'}"/>
+
+      <!-- Layers 27-54 (Looped block) -->
+      <rect x="20" y="100" width="176" height="114" rx="8"
+            fill="${isP1 || isP2 || isGate ? '#fbeee8' : '#fff'}"
+            stroke="${isP1 || isP2 || isGate ? '#d97757' : '#d8d4c7'}" stroke-width="${isP1 || isP2 || isGate ? 1.8 : 1.2}"/>
+      <text x="32" y="120" font-size="11.5" font-weight="600" fill="#c15f3f">Layers 27 – 54（共享 28 层）</text>
+
+      <!-- Pass 1 sub-bar -->
+      <rect x="30" y="130" width="156" height="32" rx="5"
+            fill="${isP1 ? '#fff' : '#faf9f5'}" stroke="${isP1 ? '#6a8fbf' : '#e8e6dc'}" stroke-width="${isP1 ? 1.6 : 1}"/>
+      <text x="40" y="145" font-size="10.5" font-weight="600" fill="${isP1 ? '#4f74a6' : '#5e5d59'}">第 1 轮 (Pass 1)</text>
+      <text x="40" y="157" font-size="9.5" fill="#87867f">算 DSA 索引 + 存稀疏 KV</text>
+
+      <!-- Pass 2 sub-bar -->
+      <rect x="30" y="170" width="156" height="32" rx="5"
+            fill="${isP2 ? '#fff' : '#faf9f5'}" stroke="${isP2 ? '#d97757' : '#e8e6dc'}" stroke-width="${isP2 ? 1.6 : 1}"/>
+      <text x="40" y="185" font-size="10.5" font-weight="600" fill="${isP2 ? '#c15f3f' : '#5e5d59'}">第 2 轮 (Pass 2)</text>
+      <text x="40" y="197" font-size="9.5" fill="#87867f">复用索引 + 双库混合 KV</text>
+
+      <line x1="108" y1="214" x2="108" y2="234" stroke="${isPost ? '#4e8a6b' : '#b0aea5'}" stroke-width="1.6" marker-end="${isPost ? 'url(#arr-green)' : 'url(#arr)'}"/>
+
+      <!-- Layers 55-78 -->
+      <rect x="20" y="238" width="176" height="48" rx="7"
+            fill="${isPost ? '#eef5f1' : '#fff'}" stroke="${isPost ? '#4e8a6b' : '#d8d4c7'}" stroke-width="${isPost ? 1.8 : 1}"/>
+      <text x="32" y="258" font-size="11.5" font-weight="600" fill="${isPost ? '#3c7356' : '#141413'}">Layers 55 – 78（24 层）</text>
+      <text x="32" y="275" font-size="10" fill="#5e5d59">单次收口 → 预测 Next Token</text>
+
+      <!-- Right column: Three engineering mechanisms -->
+      <text x="224" y="24" font-size="11" font-weight="600" fill="#5e5d59">三项关键工程机制</text>
+
+      <!-- Mech 1: Gating -->
+      <rect x="224" y="34" width="178" height="72" rx="7"
+            fill="${isGate ? '#fbeee8' : '#fff'}" stroke="${isGate ? '#d97757' : '#d8d4c7'}" stroke-width="${isGate ? 1.8 : 1}"/>
+      <text x="236" y="54" font-size="11" font-weight="600" fill="${isGate ? '#c15f3f' : '#141413'}">① 逐 Token 门控更新</text>
+      <text x="236" y="72" font-size="10" fill="#5e5d59">h' = h + gate(x) ⊙ Δh</text>
+      <text x="236" y="90" font-size="10" fill="${isGate ? '#c15f3f' : '#87867f'}">稳住激活范数，防分布漂移</text>
+
+      <!-- Mech 2: Index reuse -->
+      <rect x="224" y="118" width="178" height="74" rx="7"
+            fill="${isP1 || isP2 ? '#eef3f9' : '#fff'}" stroke="${isP1 || isP2 ? '#6a8fbf' : '#d8d4c7'}" stroke-width="${isP1 || isP2 ? 1.8 : 1}"/>
+      <text x="236" y="138" font-size="11" font-weight="600" fill="${isP1 || isP2 ? '#4f74a6' : '#141413'}">② 稀疏注意力索引复用</text>
+      <text x="236" y="156" font-size="10" fill="#5e5d59">Pass 1: Indexer 选 Top-k</text>
+      <text x="236" y="174" font-size="10" fill="${isP2 ? '#4f74a6' : '#87867f'}">Pass 2: 直接继承索引，零重算</text>
+
+      <!-- Mech 3: Hybrid KV -->
+      <rect x="224" y="204" width="178" height="82" rx="7"
+            fill="${isP2 ? '#eef5f1' : '#fff'}" stroke="${isP2 ? '#4e8a6b' : '#d8d4c7'}" stroke-width="${isP2 ? 1.8 : 1}"/>
+      <text x="236" y="224" font-size="11" font-weight="600" fill="${isP2 ? '#3c7356' : '#141413'}">③ 混合 KV Cache（双库）</text>
+      <rect x="236" y="234" width="96" height="22" rx="4" fill="#eef3f9" stroke="#c3d4e8"/>
+      <text x="284" y="249" text-anchor="middle" font-size="9.5" fill="#4f74a6">长程：复用 P1 KV</text>
+      <rect x="336" y="234" width="54" height="22" rx="4" fill="#fbeee8" stroke="#e8c4b4"/>
+      <text x="363" y="249" text-anchor="middle" font-size="9.5" fill="#c15f3f">近 128 词</text>
+      <text x="236" y="274" font-size="9.5" fill="${isP2 ? '#3c7356' : '#87867f'}">1M 上下文下避免 KV 显存翻倍</text>
+
+      <!-- Connecting lines between left & right -->
+      <path d="M 196 146 L 222 146" fill="none" stroke="${isP1 ? '#6a8fbf' : '#d8d4c7'}" stroke-width="${isP1 ? 1.8 : 1.1}" marker-end="${isP1 ? 'url(#arr-blue)' : 'url(#arr)'}"/>
+      <path d="M 196 164 C 212 164, 212 72, 222 72" fill="none" stroke="${isGate ? '#d97757' : '#d8d4c7'}" stroke-width="${isGate ? 1.8 : 1.1}" stroke-dasharray="${isGate ? 'none' : '3 3'}" marker-end="${isGate ? 'url(#arr-acc)' : 'url(#arr)'}"/>
+      <path d="M 224 244 C 208 244, 208 186, 198 186" fill="none" stroke="${isP2 ? '#4e8a6b' : '#d8d4c7'}" stroke-width="${isP2 ? 1.8 : 1.1}" marker-end="${isP2 ? 'url(#arr-green)' : 'url(#arr)'}"/>
+    `;
+
+    stepsEl.querySelectorAll('.step-item').forEach((el) => {
+      el.addEventListener('click', () => { idx = Number(el.dataset.i); render(); });
+    });
+    dotsEl.querySelectorAll('i').forEach((el) => {
+      el.addEventListener('click', () => { idx = Number(el.dataset.i); render(); });
+    });
+  }
+
+  prevBtn.addEventListener('click', () => { if (idx > 0) { idx--; render(); } });
+  nextBtn.addEventListener('click', () => { if (idx < STEPS.length - 1) { idx++; render(); } });
+  render();
+})();
+</script>
+</body>
+</html>

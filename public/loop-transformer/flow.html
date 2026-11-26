@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>标准 Transformer、Loop Transformer 与显式 CoT 的计算路径对比</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+:root {
+  --bg: #faf9f5; --bg-soft: #f0eee6; --text: #141413; --text-soft: #3d3c38;
+  --muted: #5e5d59; --faint: #87867f; --border: #e8e6dc; --border-strong: #d8d4c7;
+  --accent: #d97757; --accent-bg: #fbeee8; --blue: #6a8fbf; --blue-bg: #eef3f9;
+  --green: #4e8a6b; --green-bg: #eef5f1;
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; }
+body {
+  font-family: var(--font-sans); color: var(--text); font-size: 14px;
+  line-height: 1.6; padding: 16px 18px 14px; -webkit-font-smoothing: antialiased;
+}
+.bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.tab {
+  border: 1px solid var(--border-strong); background: var(--bg); color: var(--text-soft);
+  border-radius: 999px; padding: 5px 13px; font: 500 12.5px var(--font-sans);
+  cursor: pointer; transition: all .18s;
+}
+.tab:hover { background: var(--bg-soft); }
+.tab.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.badge-hint {
+  margin-left: auto; font-size: 12px; color: var(--muted); font-family: var(--font-mono);
+}
+@media (max-width: 680px) { .badge-hint { margin-left: 0; } }
+svg {
+  width: 100%; display: block; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 8px; font-family: var(--font-sans);
+}
+.cards {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px;
+}
+@media (max-width: 640px) { .cards { grid-template-columns: minmax(0, 1fr); } }
+.card {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px 12px; font-size: 12.5px; line-height: 1.55; color: var(--text-soft);
+}
+.card > b { display: block; font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 3px; }
+.card div b { color: var(--text); font-weight: 600; }
+code {
+  font-family: var(--font-mono); font-size: .88em; background: var(--bg-soft);
+  padding: 1px 5px; border-radius: 4px;
+}
+</style>
+</head>
+<body>
+<div class="bar">
+  <button class="tab on" data-mode="standard">标准 Transformer（单次流水线）</button>
+  <button class="tab" data-mode="loop">Loop Transformer（层内循环）</button>
+  <button class="tab" data-mode="cot">显式 CoT（输出外循环）</button>
+  <span class="badge-hint" id="hint"></span>
+</div>
+
+<svg id="diagram" viewBox="0 0 700 226" role="img" aria-label="标准 Transformer、Loop Transformer 与显式 CoT 的计算路径对比"></svg>
+
+<div class="cards" id="cards"></div>
+
+<script>
+(() => {
+  const MODES = {
+    standard: {
+      hint: '单次前向：78 层权重 → 78 层计算',
+      cards: [
+        { k: '参数量 vs 计算深度', v: '两者<b>强绑定</b>。想把网络加深 35%，就得再堆 35% 的独立权重，显存和访存带宽同步上涨。' },
+        { k: '思考发生在哪？', v: '只在一个 token 穿过的固定层数里完成一次映射，简单词和难题花的计算量完全一样。' },
+        { k: '核心瓶颈', v: '参数堆到万亿级后，推理阶段每吐一个 token 都要从 HBM 读一遍海量权重，越来越受限于<b>显存带宽</b>。' }
+      ]
+    },
+    loop: {
+      hint: '层内循环：78 层权重 → 106 层有效深度',
+      cards: [
+        { k: '参数量 vs 计算深度', v: '两者<b>解耦</b>。复用中间同一组 28 层权重跑 2 遍，不增加物理参数量，就能把有效深度从 78 层拉到 106 层。' },
+        { k: '思考发生在哪？', v: '发生在高维<b>隐藏态（隐空间）</b>里，不占输出上下文窗口；每轮通过门控把修正结果写回残差流。' },
+        { k: '核心代价', v: '物理参数显存没涨，但每个 token 的前向计算变长（<b>用算力/延迟换深度</b>），且需要解决激活爆炸与 KV Cache 翻倍问题。' }
+      ]
+    },
+    cot: {
+      hint: '输出外循环：靠多生成中间 token 换深度',
+      cards: [
+        { k: '参数量 vs 计算深度', v: '不改底层网络结构，而是让模型把草稿一步步写成可见文本，把前面的输出当成下一步的输入。' },
+        { k: '思考发生在哪？', v: '发生在<b>离散词表（Token 空间）</b>里。优点是人类可读、易结合 RL 验证；缺点是每一步都要把高维思路压缩成文字。' },
+        { k: '与 Loop 的关系', v: '两者<b>正交可叠加</b>。GLM-5.4 实测显示，加入层内循环后，隐式深度分担了一部分推敲，多数任务的显式输出反而变短了。' }
+      ]
+    }
+  };
+
+  const svg = document.getElementById('diagram');
+  const cardsEl = document.getElementById('cards');
+  const hintEl = document.getElementById('hint');
+  const tabs = document.querySelectorAll('.tab');
+
+  function svgFor(mode) {
+    const defs = `
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#5e5d59"/>
+        </marker>
+        <marker id="arr-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#d97757"/>
+        </marker>
+        <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="#6a8fbf"/>
+        </marker>
+      </defs>
+    `;
+
+    if (mode === 'standard') {
+      return defs + `
+        <text x="24" y="28" font-size="11.5" font-weight="600" fill="#5e5d59">每层独立权重，单向穿过一次即输出下一个 Token</text>
+
+        <!-- Input -->
+        <rect x="24" y="74" width="76" height="62" rx="8" fill="#fff" stroke="#d8d4c7"/>
+        <text x="62" y="101" text-anchor="middle" font-size="12" font-weight="600" fill="#141413">输入 Token</text>
+        <text x="62" y="118" text-anchor="middle" font-size="10" fill="#87867f">Embedding</text>
+
+        <line x1="100" y1="105" x2="128" y2="105" stroke="#5e5d59" stroke-width="1.6" marker-end="url(#arr)"/>
+
+        <!-- Block 1 -->
+        <rect x="134" y="66" width="124" height="78" rx="8" fill="#fff" stroke="#d8d4c7"/>
+        <text x="196" y="96" text-anchor="middle" font-size="12" font-weight="600" fill="#141413">前段层</text>
+        <text x="196" y="114" text-anchor="middle" font-size="10.5" fill="#5e5d59">Layers 1 – 26</text>
+        <text x="196" y="131" text-anchor="middle" font-size="10" fill="#87867f">执行 1 次</text>
+
+        <line x1="258" y1="105" x2="286" y2="105" stroke="#5e5d59" stroke-width="1.6" marker-end="url(#arr)"/>
+
+        <!-- Block 2 -->
+        <rect x="292" y="66" width="136" height="78" rx="8" fill="#f0eee6" stroke="#d8d4c7"/>
+        <text x="360" y="96" text-anchor="middle" font-size="12" font-weight="600" fill="#141413">中段层</text>
+        <text x="360" y="114" text-anchor="middle" font-size="10.5" fill="#5e5d59">Layers 27 – 54</text>
+        <text x="360" y="131" text-anchor="middle" font-size="10" fill="#87867f">执行 1 次（不复用）</text>
+
+        <line x1="428" y1="105" x2="456" y2="105" stroke="#5e5d59" stroke-width="1.6" marker-end="url(#arr)"/>
+
+        <!-- Block 3 -->
+        <rect x="462" y="66" width="118" height="78" rx="8" fill="#fff" stroke="#d8d4c7"/>
+        <text x="521" y="96" text-anchor="middle" font-size="12" font-weight="600" fill="#141413">后段层</text>
+        <text x="521" y="114" text-anchor="middle" font-size="10.5" fill="#5e5d59">Layers 55 – 78</text>
+        <text x="521" y="131" text-anchor="middle" font-size="10" fill="#87867f">执行 1 次</text>
+
+        <line x1="580" y1="105" x2="604" y2="105" stroke="#5e5d59" stroke-width="1.6" marker-end="url(#arr)"/>
+
+        <!-- Output -->
+        <rect x="610" y="74" width="66" height="62" rx="8" fill="#eef5f1" stroke="#4e8a6b"/>
+        <text x="643" y="101" text-anchor="middle" font-size="12" font-weight="600" fill="#4e8a6b">输出</text>
+        <text x="643" y="118" text-anchor="middle" font-size="10" fill="#5e5d59">Next Token</text>
+
+        <!-- Moving state dot -->
+        <circle r="4.5" fill="#5e5d59">
+          <animateMotion dur="2.8s" repeatCount="indefinite" path="M 62 105 L 643 105"/>
+        </circle>
+
+        <!-- Footer bar -->
+        <rect x="24" y="172" width="652" height="34" rx="6" fill="#f0eee6"/>
+        <text x="350" y="193" text-anchor="middle" font-size="11.5" fill="#3d3c38">
+          物理权重 = 78 层　｜　有效计算深度 = 78 层　｜　想加深网络 → 只能直接扩充更多独立层
+        </text>
+      `;
+    }
+
+    if (mode === 'loop') {
+      return defs + `
+        <text x="24" y="28" font-size="11.5" font-weight="600" fill="#d97757">以 GLM-5.4 为例：中段 28 层权重共享，隐藏态经门控折返再算一轮</text>
+
+        <!-- Input -->
+        <rect x="24" y="78" width="72" height="58" rx="8" fill="#fff" stroke="#d8d4c7"/>
+        <text x="60" y="104" text-anchor="middle" font-size="12" font-weight="600" fill="#141413">输入</text>
+        <text x="60" y="121" text-anchor="middle" font-size="10" fill="#87867f">Token</text>
+
+        <line x1="96" y1="107" x2="122" y2="107" stroke="#5e5d59" stroke-width="1.6" marker-end="url(#arr)"/>
+
+        <!-- Block 1 -->
+        <rect x="128" y="72" width="114" height="70" rx="8" fill="#fff" stroke="#d8d4c7"/>
+        <text x="185" y="100" text-anchor="middle" font-size="12" font-weight="600" fill="#141413">前段 26 层</text>
+        <text x="185" y="118" text-anchor="middle" font-size="10" fill="#5e5d59">Layers 1 – 26</text>
+        <text x="185" y="133" text-anchor="middle" font-size="9.5" fill="#87867f">单次通过</text>
+
+        <line x1="242" y1="107" x2="268" y2="107" stroke="#d97757" stroke-width="1.8" marker-end="url(#arr-acc)"/>
+
+        <!-- Looped Middle Block -->
+        <rect x="274" y="62" width="166" height="88" rx="10" fill="#fbeee8" stroke="#d97757" stroke-width="1.8"/>
+        <text x="357" y="88" text-anchor="middle" font-size="12.5" font-weight="600" fill="#c15f3f">共享中段 28 层 × 2 轮</text>
+        <text x="357" y="107" text-anchor="middle" font-size="10.5" fill="#3d3c38">Layers 27 – 54（同一套权重）</text>
+        <rect x="292" y="117" width="130" height="22" rx="4" fill="#fff" stroke="#e8c4b4"/>
+        <text x="357" y="132" text-anchor="middle" font-size="10" font-weight="500" fill="#c15f3f">隐空间迭代推敲 (56 层深度)</text>
+
+        <!-- Loopback arc -->
+        <path d="M 412 62 C 412 36, 302 36, 302 58" fill="none" stroke="#d97757" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr-acc)"/>
+        <rect x="306" y="34" width="104" height="20" rx="10" fill="#d97757"/>
+        <text x="358" y="48" text-anchor="middle" font-size="10" font-weight="600" fill="#fff">逐 Token 门控回传</text>
+
+        <line x1="440" y1="107" x2="466" y2="107" stroke="#d97757" stroke-width="1.8" marker-end="url(#arr-acc)"/>
+
+        <!-- Block 3 -->
+        <rect x="472" y="72" width="110" height="70" rx="8" fill="#fff" stroke="#d8d4c7"/>
+        <text x="527" y="100" text-anchor="middle" font-size="12" font-weight="600" fill="#141413">后段 24 层</text>
+        <text x="527" y="118" text-anchor="middle" font-size="10" fill="#5e5d59">Layers 55 – 78</text>
+        <text x="527" y="133" text-anchor="middle" font-size="9.5" fill="#87867f">单次通过</text>
+
+        <line x1="582" y1="107" x2="606" y2="107" stroke="#5e5d59" stroke-width="1.6" marker-end="url(#arr)"/>
+
+        <!-- Output -->
+        <rect x="612" y="78" width="64" height="58" rx="8" fill="#eef5f1" stroke="#4e8a6b"/>
+        <text x="644" y="104" text-anchor="middle" font-size="12" font-weight="600" fill="#4e8a6b">输出</text>
+        <text x="644" y="121" text-anchor="middle" font-size="10" fill="#5e5d59">Token</text>
+
+        <!-- Moving state dot tracing the loop -->
+        <circle r="4.5" fill="#d97757">
+          <animateMotion dur="3.6s" repeatCount="indefinite"
+            path="M 60 107 L 412 107 L 412 62 C 412 36, 302 36, 302 62 L 302 107 L 644 107"/>
+        </circle>
+
+        <!-- Footer bar -->
+        <rect x="24" y="172" width="652" height="34" rx="6" fill="#f0eee6"/>
+        <text x="350" y="193" text-anchor="middle" font-size="11.5" fill="#3d3c38">
+          物理权重 = 78 层（750B 规模）　｜　有效计算深度 = 26 + 28×2 + 24 = 106 层
+        </text>
+      `;
+    }
+
+    // cot
+    return defs + `
+      <text x="24" y="28" font-size="11.5" font-weight="600" fill="#4f74a6">显式思维链（o1 / R1 等）：通过自回归生成多步草稿 Token 来拉长推理链</text>
+
+      <!-- Prompt -->
+      <rect x="24" y="76" width="90" height="58" rx="8" fill="#fff" stroke="#d8d4c7"/>
+      <text x="69" y="102" text-anchor="middle" font-size="11.5" font-weight="600" fill="#141413">用户问题</text>
+      <text x="69" y="119" text-anchor="middle" font-size="10" fill="#87867f">Prompt</text>
+
+      <line x1="114" y1="105" x2="146" y2="105" stroke="#5e5d59" stroke-width="1.6" marker-end="url(#arr)"/>
+
+      <!-- Single Pass Model -->
+      <rect x="152" y="64" width="156" height="82" rx="8" fill="#fff" stroke="#6a8fbf" stroke-width="1.6"/>
+      <text x="230" y="92" text-anchor="middle" font-size="12" font-weight="600" fill="#141413">Transformer 前向</text>
+      <text x="230" y="111" text-anchor="middle" font-size="10.5" fill="#5e5d59">每生成一个词跑一遍</text>
+      <text x="230" y="129" text-anchor="middle" font-size="10" fill="#6a8fbf">固定深度（无层内折返）</text>
+
+      <line x1="308" y1="105" x2="342" y2="105" stroke="#6a8fbf" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+
+      <!-- Thinking tokens -->
+      <rect x="348" y="64" width="194" height="82" rx="8" fill="#eef3f9" stroke="#6a8fbf"/>
+      <text x="445" y="88" text-anchor="middle" font-size="11.5" font-weight="600" fill="#4f74a6">&lt;think&gt; 显式草稿 Token</text>
+      <rect x="362" y="98" width="44" height="24" rx="4" fill="#fff" stroke="#c3d4e8"/>
+      <text x="384" y="114" text-anchor="middle" font-size="10" fill="#3d3c38">步骤1</text>
+      <rect x="412" y="98" width="44" height="24" rx="4" fill="#fff" stroke="#c3d4e8"/>
+      <text x="434" y="114" text-anchor="middle" font-size="10" fill="#3d3c38">验算</text>
+      <rect x="462" y="98" width="66" height="24" rx="4" fill="#fff" stroke="#c3d4e8"/>
+      <text x="495" y="114" text-anchor="middle" font-size="10" fill="#3d3c38">推翻重写…</text>
+      <text x="445" y="138" text-anchor="middle" font-size="9.5" fill="#5e5d59">写进上下文，供下一个 token 读取</text>
+
+      <!-- Outer feedback arrow -->
+      <path d="M 445 64 C 445 34, 230 34, 230 60" fill="none" stroke="#6a8fbf" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-blue)"/>
+      <rect x="276" y="34" width="124" height="20" rx="10" fill="#6a8fbf"/>
+      <text x="338" y="48" text-anchor="middle" font-size="10" font-weight="600" fill="#fff">自回归拼回输入（外循环）</text>
+
+      <line x1="542" y1="105" x2="574" y2="105" stroke="#5e5d59" stroke-width="1.6" marker-end="url(#arr)"/>
+
+      <!-- Final Answer -->
+      <rect x="580" y="76" width="96" height="58" rx="8" fill="#eef5f1" stroke="#4e8a6b"/>
+      <text x="628" y="102" text-anchor="middle" font-size="11.5" font-weight="600" fill="#4e8a6b">最终回答</text>
+      <text x="628" y="119" text-anchor="middle" font-size="10" fill="#5e5d59">Answer</text>
+
+      <!-- Footer bar -->
+      <rect x="24" y="172" width="652" height="34" rx="6" fill="#f0eee6"/>
+      <text x="350" y="193" text-anchor="middle" font-size="11.5" fill="#3d3c38">
+        思考成本 = 生成数千至数万个可见 Token　｜　与 Loop Transformer 互补：内循环想深，外循环想长
+      </text>
+    `;
+  }
+
+  function render(key) {
+    const m = MODES[key];
+    hintEl.textContent = m.hint;
+    tabs.forEach((b) => b.classList.toggle('on', b.dataset.mode === key));
+    svg.innerHTML = svgFor(key);
+    cardsEl.innerHTML = m.cards.map((c) => `
+      <div class="card">
+        <b>${c.k}</b>
+        <div>${c.v}</div>
+      </div>
+    `).join('');
+  }
+
+  tabs.forEach((b) => b.addEventListener('click', () => render(b.dataset.mode)));
+  render('loop');
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>2026 主流大模型架构路线图谱</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+:root {
+  --bg: #faf9f5; --bg-soft: #f0eee6; --text: #141413; --text-soft: #3d3c38;
+  --muted: #5e5d59; --faint: #87867f; --border: #e8e6dc; --border-strong: #d8d4c7;
+  --accent: #d97757; --blue: #6a8fbf; --green: #4e8a6b; --amber: #b38038;
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; }
+body {
+  font-family: var(--font-sans); color: var(--text); font-size: 14px;
+  line-height: 1.6; padding: 16px 18px 14px; -webkit-font-smoothing: antialiased;
+}
+.tabs { display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 12px; }
+.tab {
+  border: 1px solid var(--border-strong); background: var(--bg); color: var(--text-soft);
+  border-radius: 999px; padding: 5px 12px; font: 500 12px var(--font-sans);
+  cursor: pointer; transition: all .18s;
+}
+.tab:hover { background: var(--bg-soft); }
+.tab.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.layout { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 14px; align-items: start; }
+@media (max-width: 680px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+svg {
+  width: 100%; height: auto; display: block; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 8px; font-family: var(--font-sans);
+}
+.panel {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 13px 15px; display: flex; flex-direction: column; gap: 10px;
+}
+.panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.panel-title { font-size: 14.5px; font-weight: 600; color: var(--text); margin: 0; }
+.pill {
+  font-family: var(--font-mono); font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  background: var(--bg-soft); color: var(--muted); border: 1px solid var(--border-strong);
+}
+.kv { font-size: 12.5px; color: var(--text-soft); line-height: 1.6; }
+.kv b { color: var(--text); font-weight: 600; }
+.divider { height: 1px; background: var(--border); }
+.models { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  font-size: 11.5px; font-weight: 500; padding: 3px 9px; border-radius: 6px;
+  background: #fff; border: 1px solid var(--border-strong); color: var(--text);
+}
+code {
+  font-family: var(--font-mono); font-size: .88em; background: var(--bg-soft);
+  padding: 1px 5px; border-radius: 4px;
+}
+</style>
+</head>
+<body>
+<div class="tabs" id="tabs"></div>
+<div class="layout">
+  <svg id="svg" viewBox="0 0 360 256" role="img" aria-label="不同架构路线的内部层结构示意"></svg>
+  <div class="panel" id="panel"></div>
+</div>
+
+<script>
+(() => {
+  const ROUTES = [
+    {
+      id: 'loop',
+      tab: '① 循环深度',
+      title: '循环深度派（Loop Transformer）',
+      wall: '主攻：深度墙',
+      models: ['智谱 GLM-5.4', '字节 Ouro (LoopLM)', 'Huginn'],
+      idea: '复用中间层权重跑多轮（如 GLM-5.4 把 28 层循环 2 遍），在不扩充物理参数量的前提下把有效推理深度拉高。',
+      strength: '参数效率极高，适合复杂代码、数学等长链隐式推理；还能在一定程度上缩短冗长的显式思维链。',
+      tradeoff: '单 token 前向算力与延迟上升；工程上必须配门控防激活爆炸，并做跨循环 KV 复用。',
+      draw: () => `
+        <text x="18" y="24" font-size="11" font-weight="600" fill="#5e5d59">层结构：前段 + 中段循环复用 + 后段</text>
+        <rect x="28" y="42" width="210" height="34" rx="6" fill="#fff" stroke="#d8d4c7"/>
+        <text x="133" y="63" text-anchor="middle" font-size="11.5" fill="#141413">前段层（如 L1–26 · 跑 1 遍）</text>
+
+        <rect x="28" y="92" width="210" height="72" rx="8" fill="#fbeee8" stroke="#d97757" stroke-width="1.8"/>
+        <text x="133" y="120" text-anchor="middle" font-size="12" font-weight="600" fill="#c15f3f">共享中段层（如 L27–54）</text>
+        <text x="133" y="140" text-anchor="middle" font-size="10.5" fill="#3d3c38">同一套权重循环跑 2 遍</text>
+        <text x="133" y="155" text-anchor="middle" font-size="9.5" fill="#c15f3f">配：逐 Token 门控 + 混合 KV + 索引复用</text>
+
+        <path d="M 238 148 C 296 148, 296 106, 242 106" fill="none" stroke="#d97757" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#arr-acc)"/>
+        <text x="304" y="124" font-size="10.5" font-weight="600" fill="#d97757">×2 轮</text>
+        <text x="304" y="140" font-size="9.5" fill="#87867f">深度折叠</text>
+
+        <rect x="28" y="180" width="210" height="34" rx="6" fill="#fff" stroke="#d8d4c7"/>
+        <text x="133" y="201" text-anchor="middle" font-size="11.5" fill="#141413">后段层（如 L55–78 · 跑 1 遍）</text>
+
+        <rect x="28" y="224" width="304" height="22" rx="5" fill="#f0eee6"/>
+        <text x="180" y="239" text-anchor="middle" font-size="10" fill="#5e5d59">底层仍叠加 MoE + MLA + DSA，横纵同时优化</text>
+      `
+    },
+    {
+      id: 'deepseek',
+      tab: '② 极稀疏与存算解耦',
+      title: '极稀疏 + 存算解耦派',
+      wall: '主攻：显存墙 & 宽度墙',
+      models: ['DeepSeek-V3', 'DeepSeek-V3.2', 'DeepSeek-V4'],
+      idea: '坚守注意力范式，但把 KV 压到极小（MLA）、只算最相关历史（DSA/CSA），并用 Engram 把静态常识卸载到 O(1) 查表。',
+      strength: '长上下文精确检索几乎不掉点，训练和推理成本压到极致；Engram 让 GPU 算力专注逻辑推理而非死记硬背。',
+      tradeoff: '系统与定制算子复杂度极高（FlashMLA、DeepGEMM、跨节点专家通信与主机内存协同）。',
+      draw: () => `
+        <text x="18" y="24" font-size="11" font-weight="600" fill="#5e5d59">单层拆解：压缩注意力 + 细粒度 MoE + 查表记忆</text>
+        <rect x="22" y="42" width="316" height="44" rx="6" fill="#eef3f9" stroke="#6a8fbf" stroke-width="1.5"/>
+        <text x="34" y="61" font-size="11.5" font-weight="600" fill="#4f74a6">MLA + DSA / CSA（压缩稀疏注意力）</text>
+        <text x="34" y="77" font-size="10" fill="#3d3c38">低秩压缩 KV Cache，Lightning Indexer 挑 Top-k 历史</text>
+
+        <rect x="22" y="98" width="194" height="62" rx="6" fill="#fbeee8" stroke="#d97757" stroke-width="1.4"/>
+        <text x="34" y="118" font-size="11.5" font-weight="600" fill="#c15f3f">细粒度 MoE（计算稀疏）</text>
+        <text x="34" y="136" font-size="10" fill="#3d3c38">共享专家 + Top-K 路由专家</text>
+        <text x="34" y="151" font-size="9.5" fill="#87867f">高总参 / 低激活参</text>
+
+        <rect x="224" y="98" width="114" height="62" rx="6" fill="#eef5f1" stroke="#4e8a6b" stroke-width="1.4"/>
+        <text x="281" y="118" text-anchor="middle" font-size="11" font-weight="600" fill="#3c7356">Engram 查表</text>
+        <text x="281" y="136" text-anchor="middle" font-size="10" fill="#3d3c38">O(1) N-gram</text>
+        <text x="281" y="151" text-anchor="middle" font-size="9.5" fill="#5e5d59">可放 CPU 内存</text>
+
+        <rect x="22" y="172" width="316" height="40" rx="6" fill="#fff" stroke="#d8d4c7"/>
+        <text x="34" y="191" font-size="11" font-weight="600" fill="#141413">mHC 流形约束超连接</text>
+        <text x="34" y="205" font-size="10" fill="#5e5d59">稳定超深网络的残差信号流，防梯度与表征退化</text>
+
+        <rect x="22" y="224" width="316" height="22" rx="5" fill="#f0eee6"/>
+        <text x="180" y="239" text-anchor="middle" font-size="10" fill="#5e5d59">两条稀疏轴并行：MoE 管动态推理，Engram 管静态记忆</text>
+      `
+    },
+    {
+      id: 'hybrid',
+      tab: '③ 线性/SSM 混合',
+      title: '线性注意力 / SSM 混合派',
+      wall: '主攻：长度墙 O(N²)',
+      models: ['Qwen3.5', 'Kimi Linear / K3', 'NVIDIA Nemotron 3', 'AI21 Jamba'],
+      idea: '把 75% 左右的层换成 O(N) 线性注意力（Gated DeltaNet / KDA）或 Mamba-2 状态空间层，每隔 3 层插 1 层全/潜注意力兜底精确检索。',
+      strength: '长上下文吞吐飙升（如 Kimi Linear 1M 解码最高提速 6×、KV 砍掉 75%），显存不再随长度失控。',
+      tradeoff: '线性层状态容量有限，极度依赖少数全注意力层做“精准回查”；且对底层算子生态和框架适配提出新要求。',
+      draw: () => `
+        <text x="18" y="24" font-size="11" font-weight="600" fill="#5e5d59">典型 3:1 混排：多数线性层跑速度，少数全注意力保精度</text>
+        ${[0,1,2].map((k) => {
+          const y = 40 + k * 42;
+          return `
+            <rect x="24" y="${y}" width="312" height="34" rx="6" fill="#eef5f1" stroke="#4e8a6b"/>
+            <text x="36" y="${y + 21}" font-size="11" font-weight="600" fill="#3c7356">线性 / SSM 层 × ${k + 1}</text>
+            <text x="324" y="${y + 21}" text-anchor="end" font-size="10" fill="#5e5d59">Gated DeltaNet / KDA / Mamba-2 · O(N)</text>
+          `;
+        }).join('')}
+
+        <rect x="24" y="168" width="312" height="44" rx="6" fill="#fbeee8" stroke="#d97757" stroke-width="1.6"/>
+        <text x="36" y="187" font-size="11.5" font-weight="600" fill="#c15f3f">全注意力 / Gated MLA 层（每 4 层插 1 层）</text>
+        <text x="36" y="203" font-size="10" fill="#3d3c38">负责跨百万 token 的精确检索、复制与远距离依赖</text>
+
+        <rect x="24" y="224" width="312" height="22" rx="5" fill="#f0eee6"/>
+        <text x="180" y="239" text-anchor="middle" font-size="10" fill="#5e5d59">按 3:1 节奏重复堆叠，并配合 MoE / LatentMoE 扩容</text>
+      `
+    },
+    {
+      id: 'pragmatic',
+      tab: '④ 稳健全/交错注意力',
+      title: '稳健全注意力 / 局部全局交错派',
+      wall: '主攻：长程检索稳定性',
+      models: ['Meta Llama 4', 'Google Gemini / Gemma 4', 'MiniMax M2 / M2.5'],
+      idea: '坚持 Softmax 注意力的精确检索优势：用局部滑动窗口/iRoPE 交错控制显存，或像 MiniMax M2 那样用极小激活参 MoE 直接跑全注意力。',
+      strength: '在代码仓库追踪、多轮 Agent 工具调用、精准大海捞针等任务上表现稳健，推理生态最成熟。',
+      tradeoff: '超长上下文下的绝对吞吐上限通常不如线性混合架构，需要靠硬件协同（如 TPU）或超稀疏 MoE 补回来。',
+      draw: () => `
+        <text x="18" y="24" font-size="11" font-weight="600" fill="#5e5d59">两种务实策略：局部/全局交错 vs 极小激活参全注意力</text>
+
+        <rect x="16" y="42" width="160" height="168" rx="7" fill="#fff" stroke="#d8d4c7"/>
+        <text x="96" y="62" text-anchor="middle" font-size="11" font-weight="600" fill="#141413">Llama 4 / Gemma 4</text>
+        <rect x="26" y="74" width="140" height="28" rx="5" fill="#eef3f9" stroke="#6a8fbf"/>
+        <text x="96" y="92" text-anchor="middle" font-size="10" fill="#4f74a6">局部滑窗 / Chunk + RoPE</text>
+        <rect x="26" y="108" width="140" height="28" rx="5" fill="#eef3f9" stroke="#6a8fbf"/>
+        <text x="96" y="126" text-anchor="middle" font-size="10" fill="#4f74a6">局部滑窗 / Chunk + RoPE</text>
+        <rect x="26" y="142" width="140" height="28" rx="5" fill="#fbeee8" stroke="#d97757"/>
+        <text x="96" y="160" text-anchor="middle" font-size="10" font-weight="600" fill="#c15f3f">全局层（NoPE / p-RoPE）</text>
+        <text x="96" y="192" text-anchor="middle" font-size="9.5" fill="#5e5d59">最高可外推至 10M 上下文</text>
+
+        <rect x="184" y="42" width="160" height="168" rx="7" fill="#fff" stroke="#d8d4c7"/>
+        <text x="264" y="62" text-anchor="middle" font-size="11" font-weight="600" fill="#141413">MiniMax 的务实转向</text>
+        <rect x="194" y="76" width="140" height="44" rx="5" fill="#f0eee6" stroke="#d8d4c7"/>
+        <text x="264" y="95" text-anchor="middle" font-size="10" fill="#5e5d59">M1（456B / 45.9B）</text>
+        <text x="264" y="111" text-anchor="middle" font-size="9.5" fill="#87867f">7:1 Lightning 线性混合</text>
+        <text x="264" y="136" text-anchor="middle" font-size="10.5" fill="#d97757">↓ 面向 Agent 编程调整</text>
+        <rect x="194" y="146" width="140" height="50" rx="5" fill="#fbeee8" stroke="#d97757"/>
+        <text x="264" y="166" text-anchor="middle" font-size="10.5" font-weight="600" fill="#c15f3f">M2（230B / 10B）</text>
+        <text x="264" y="184" text-anchor="middle" font-size="9.5" fill="#3d3c38">回归全注意力 + 极省 MoE</text>
+
+        <rect x="16" y="224" width="328" height="22" rx="5" fill="#f0eee6"/>
+        <text x="180" y="239" text-anchor="middle" font-size="10" fill="#5e5d59">没有绝对银弹：选线性还是全注意力，取决于任务形态</text>
+      `
+    },
+    {
+      id: 'closed',
+      tab: '⑤ 闭源外循环推理',
+      title: '闭源前沿与动态测试时计算',
+      wall: '主攻：推理上限（外循环）',
+      models: ['OpenAI GPT-5 / o 系列', 'Anthropic Claude 系列'],
+      idea: '底层细节不公开，但核心范式明确指向“大规模稀疏 MoE 底座 + 高效长上下文注意力 + 可控思考预算（Thinking Effort / RL 外循环）”。',
+      strength: '根据题目难度动态分配推理算力（简单题秒回、难题深想），与工具调用、代码沙盒闭环结合紧密。',
+      tradeoff: '重度依赖大量输出 token 与后端强化学习数据工程；复杂任务下“思考税（Token 费用与首字延迟）”明显。',
+      draw: () => `
+        <text x="18" y="24" font-size="11" font-weight="600" fill="#5e5d59">按需调节思考预算：简单直答，难题展开长链探索</text>
+
+        <rect x="26" y="46" width="308" height="52" rx="7" fill="#fff" stroke="#d8d4c7"/>
+        <text x="40" y="68" font-size="11.5" font-weight="600" fill="#141413">稀疏 MoE 底座 + 长上下文注意力</text>
+        <text x="40" y="86" font-size="10" fill="#5e5d59">（内部实现闭源，普遍强调低激活延迟与高工具准确率）</text>
+
+        <rect x="26" y="114" width="146" height="92" rx="7" fill="#eef5f1" stroke="#4e8a6b"/>
+        <text x="99" y="136" text-anchor="middle" font-size="11" font-weight="600" fill="#3c7356">Low Effort 模式</text>
+        <text x="99" y="156" text-anchor="middle" font-size="10" fill="#3d3c38">跳过冗长草稿</text>
+        <text x="99" y="174" text-anchor="middle" font-size="10" fill="#5e5d59">快速直出结果</text>
+        <text x="99" y="194" text-anchor="middle" font-size="9.5" fill="#87867f">日常对话 / 简单改写</text>
+
+        <rect x="188" y="114" width="146" height="92" rx="7" fill="#fbeee8" stroke="#d97757"/>
+        <text x="261" y="136" text-anchor="middle" font-size="11" font-weight="600" fill="#c15f3f">High / Max Effort</text>
+        <text x="261" y="156" text-anchor="middle" font-size="10" fill="#3d3c38">长链 CoT + 自我验证</text>
+        <text x="261" y="174" text-anchor="middle" font-size="10" fill="#5e5d59">交错调用工具/跑测试</text>
+        <text x="261" y="194" text-anchor="middle" font-size="9.5" fill="#c15f3f">复杂架构 / 数学证明</text>
+
+        <rect x="26" y="224" width="308" height="22" rx="5" fill="#f0eee6"/>
+        <text x="180" y="239" text-anchor="middle" font-size="10" fill="#5e5d59">未来趋势：内循环（Loop）与外循环（CoT + RL）融合</text>
+      `
+    }
+  ];
+
+  const tabsEl = document.getElementById('tabs');
+  const svg = document.getElementById('svg');
+  const panelEl = document.getElementById('panel');
+
+  const DEFS = `
+    <defs>
+      <marker id="arr-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 1 1 L 9 5 L 1 9 z" fill="#d97757"/>
+      </marker>
+    </defs>
+  `;
+
+  function render(id) {
+    const r = ROUTES.find((x) => x.id === id) || ROUTES[0];
+    tabsEl.innerHTML = ROUTES.map((x) => `
+      <button class="tab ${x.id === r.id ? 'on' : ''}" data-id="${x.id}">${x.tab}</button>
+    `).join('');
+
+    svg.innerHTML = DEFS + r.draw();
+
+    panelEl.innerHTML = `
+      <div class="panel-head">
+        <h3 class="panel-title">${r.title}</h3>
+        <span class="pill">${r.wall}</span>
+      </div>
+      <div class="models">${r.models.map((m) => `<span class="chip">${m}</span>`).join('')}</div>
+      <div class="divider"></div>
+      <div class="kv"><b>核心思路：</b>${r.idea}</div>
+      <div class="kv"><b>主要优势：</b>${r.strength}</div>
+      <div class="kv"><b>现实代价：</b>${r.tradeoff}</div>
+    `;
+
+    tabsEl.querySelectorAll('.tab').forEach((b) => {
+      b.addEventListener('click', () => render(b.dataset.id));
+    });
+  }
+
+  render('loop');
+})();
+</script>
+</body>
+</html>
