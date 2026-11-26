@@ -48,9 +48,14 @@ const pageTitle = title ? `${title} · ${SITE.title}` : SITE.title;
   const fit = (frame: HTMLIFrameElement) => {
     const doc = frame.contentDocument;
     if (!doc?.body) return;
-    // scrollHeight on <html> accounts for margins that body alone misses
-    const h = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight);
-    if (h > 0) frame.style.height = `${h}px`;
+    // Measure laid-out <html> height (includes body margins) instead of
+    // documentElement.scrollHeight, which never drops below the iframe's
+    // current viewport height and prevents shrinking on resize or tab switch.
+    const rootH = Math.ceil(doc.documentElement.getBoundingClientRect().height);
+    const bodyH = doc.body.scrollHeight;
+    const h = Math.max(rootH, bodyH);
+    const border = frame.offsetHeight - frame.clientHeight;
+    if (h > 0) frame.style.height = `${h + border}px`;
   };
 
   frames.forEach((frame) => {
