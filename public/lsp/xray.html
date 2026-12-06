@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>编辑器 X 光透视：实时敲代码与 LSP 抓包瀑布流</title>
+<style>
+:root {
+  --ink: #141413;
+  --ink-2: #4b4a45;
+  --muted: #7c7a72;
+  --border: #e5e4df;
+  --bg-light: #f8f8f6;
+  --accent: #3b5bdb;
+  --teal: #0f8b6d;
+  --crimson: #e0483e;
+  --amber: #d97706;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; color: var(--ink); }
+body {
+  font-family: var(--font-sans);
+  padding: 16px 18px 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Dark IDE top frame */
+.ide {
+  background: #141517;
+  color: #e4e6ec;
+  border-radius: 12px;
+  border: 1px solid #26282d;
+  box-shadow: 0 10px 28px rgba(0,0,0,.10);
+  overflow: visible;
+  position: relative;
+}
+.ide-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #1b1d21;
+  border-radius: 11px 11px 0 0;
+  border-bottom: 1px solid #26282d;
+  flex-wrap: wrap;
+}
+.lights { display: flex; gap: 5px; }
+.lights i { width: 9px; height: 9px; border-radius: 50%; background: #363942; display: block; }
+.tab-file {
+  font: 500 11.5px var(--font-mono);
+  color: #f1f3f5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+}
+.dirty {
+  width: 7px; height: 7px; border-radius: 50%; background: #f59e0b;
+  opacity: 0; transition: opacity .2s;
+}
+.dirty.on { opacity: 1; }
+
+/* Disk vs Memory status pill right in the titlebar */
+.sync-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 11px var(--font-mono);
+  background: #111214;
+  border: 1px solid #2c2f36;
+  border-radius: 999px;
+  padding: 2px 10px;
+  color: #9ba0ad;
+}
+.sync-pill .mem { color: #7ef0c7; font-weight: 600; }
+.sync-pill .disk { color: #737782; }
+
+.ide-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  background: #17191c;
+  border-bottom: 1px solid #23252a;
+  flex-wrap: wrap;
+}
+.act-lbl { font-size: 11px; color: #7a7f8c; margin-right: 2px; }
+.act-btn {
+  border: 1px solid #2e323b;
+  background: #202329;
+  color: #d7dae2;
+  border-radius: 6px;
+  padding: 3px 9px;
+  font: 500 11.5px var(--font-sans);
+  cursor: pointer;
+  transition: all .15s;
+}
+.act-btn:hover { background: #2a2e37; border-color: #4b5263; color: #fff; }
+.act-btn.reset { margin-left: auto; color: #9ba0ad; }
+
+.code {
+  padding: 10px 0 12px;
+  font: 12.5px/1.85 var(--font-mono);
+  position: relative;
+}
+.cl {
+  display: flex;
+  padding: 0 14px 0 0;
+  white-space: pre;
+  position: relative;
+  transition: background .25s;
+}
+.cl.hl-jump { background: rgba(56, 211, 159, 0.16); }
+.cn {
+  width: 34px;
+  text-align: right;
+  padding-right: 12px;
+  color: #50545e;
+  font-size: 11px;
+  user-select: none;
+  flex: none;
+}
+.kw { color: #c084fc; }
+.ty { color: #38d39f; }
+.fn { color: #6ea8fe; }
+.str { color: #a3e635; }
+.cm { color: #676c78; }
+
+.fn-link {
+  cursor: pointer;
+  border-bottom: 1px dashed rgba(110, 168, 254, .5);
+  position: relative;
+}
+.fn-link:hover { background: rgba(110, 168, 254, .18); border-radius: 2px; }
+
+.var-tok {
+  cursor: pointer;
+  border-bottom: 1px dashed rgba(245, 158, 11, .45);
+  border-radius: 2px;
+  transition: background .25s, color .25s;
+}
+.var-tok:hover { background: rgba(245, 158, 11, .18); }
+.var-tok.flash { background: rgba(245, 158, 11, .35); color: #fff; }
+
+.edit-box { position: relative; display: inline-block; }
+.edit-in {
+  font: inherit;
+  color: #f8f9fa;
+  background: rgba(255,255,255,.08);
+  border: 0;
+  border-radius: 3px;
+  padding: 0 3px;
+  width: 6.2ch;
+  outline: none;
+  caret-color: #6ea8fe;
+}
+.edit-in:focus {
+  background: rgba(110, 168, 254, .15);
+  box-shadow: 0 0 0 1px rgba(110, 168, 254, .55);
+}
+.edit-in.bad {
+  text-decoration: underline wavy #f87171;
+  text-underline-offset: 3px;
+  color: #fca5a5;
+}
+
+/* Native-looking IDE overlays */
+.hover-card {
+  position: absolute;
+  left: 112px;
+  top: -54px;
+  z-index: 20;
+  background: #23262e;
+  border: 1px solid #3c414f;
+  border-radius: 7px;
+  padding: 6px 10px;
+  font: 11.5px/1.45 var(--font-mono);
+  color: #e4e6ec;
+  box-shadow: 0 10px 24px rgba(0,0,0,.45);
+  white-space: nowrap;
+  display: none;
+}
+.hover-card.on { display: block; }
+.hover-card small {
+  display: block;
+  font-family: var(--font-sans);
+  color: #9ba0ad;
+  margin-top: 2px;
+}
+
+.comp-menu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  background: #23262e;
+  border: 1px solid #3c414f;
+  border-radius: 7px;
+  min-width: 162px;
+  padding: 4px 0;
+  box-shadow: 0 10px 24px rgba(0,0,0,.45);
+  display: none;
+}
+.comp-menu.on { display: block; }
+.comp-opt {
+  display: flex;
+  justify-content: space-between;
+  padding: 3px 10px;
+  font: 11.5px var(--font-mono);
+  color: #e4e6ec;
+  cursor: pointer;
+}
+.comp-opt:hover, .comp-opt.sel { background: #323c52; color: #fff; }
+.comp-opt small { color: #8b93a6; font-size: 10.5px; }
+
+.err-inline {
+  margin: 4px 14px 0 34px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(248, 113, 113, .14);
+  border-left: 2.5px solid #f87171;
+  color: #ffb4ac;
+  font: 11.5px/1.45 var(--font-sans);
+  display: none;
+}
+.err-inline.on { display: block; }
+
+.jump-pill {
+  position: absolute;
+  right: 12px;
+  top: 2px;
+  font: 500 10.5px var(--font-sans);
+  background: rgba(56, 211, 159, .2);
+  color: #7ef0c7;
+  padding: 1px 8px;
+  border-radius: 999px;
+  opacity: 0;
+  transition: opacity .2s;
+  pointer-events: none;
+}
+.jump-pill.on { opacity: 1; }
+
+/* Bottom: DevTools-style LSP Network Waterfall */
+.devtools {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fff;
+}
+.dt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 12px;
+  background: var(--bg-light);
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.dt-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.live-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--teal);
+  box-shadow: 0 0 0 3px rgba(15,139,109,.18);
+}
+.dt-sub { font-size: 11px; color: var(--muted); }
+
+.trace-list {
+  overflow: visible;
+}
+.trace-item {
+  border-bottom: 1px solid #f0efe9;
+  animation: slideIn .22s ease;
+}
+.trace-item:last-child { border-bottom: 0; }
+@keyframes slideIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.trace-row {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1.05fr) minmax(0, 1.15fr) 44px;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 12px;
+  cursor: pointer;
+  font-size: 12px;
+  transition: background .12s;
+}
+.trace-row:hover { background: #fafaf7; }
+@media (max-width: 560px) {
+  .trace-row { grid-template-columns: 64px minmax(0, 1fr) 40px; }
+  .t-desc { display: none; }
+}
+.t-dir {
+  font: 600 10.5px var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 4px;
+  text-align: center;
+  white-space: nowrap;
+}
+.t-dir.c2s { background: #edf2ff; color: #364fc7; }
+.t-dir.s2c { background: #e6fcf5; color: #087f5b; }
+.t-dir.err { background: #fff5f5; color: #c92a2a; }
+
+.t-meth {
+  font: 600 11.5px var(--font-mono);
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t-desc {
+  font-size: 11.8px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t-ms {
+  font: 11px var(--font-mono);
+  color: var(--muted);
+  text-align: right;
+}
+.trace-raw {
+  display: none;
+  padding: 7px 12px 9px;
+  background: #f8f8f5;
+  border-top: 1px dashed #e6e5de;
+  font: 11px/1.55 var(--font-mono);
+  color: #3a3935;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.trace-item.open .trace-raw { display: block; }
+</style>
+</head>
+<body>
+<div class="ide">
+  <div class="ide-bar">
+    <span class="lights"><i></i><i></i><i></i></span>
+    <span class="tab-file">main.go<i class="dirty" id="dirty" title="未保存到硬盘"></i></span>
+    <span class="sync-pill">
+      <span class="mem" id="memTag">内存 v1</span>
+      <span>|</span>
+      <span class="disk" id="diskTag">硬盘未变</span>
+    </span>
+  </div>
+
+  <div class="ide-actions">
+    <span class="act-lbl">直接改第 8 行，或点：</span>
+    <button class="act-btn" id="bTypo">写错字段</button>
+    <button class="act-btn" id="bComp">触发补全</button>
+    <button class="act-btn" id="bHover">悬停文档</button>
+    <button class="act-btn" id="bDef">跳转定义</button>
+    <button class="act-btn" id="bRen">安全重命名</button>
+    <button class="act-btn reset" id="bReset">重置</button>
+  </div>
+
+  <div class="code">
+    <div class="cl"><span class="cn">1</span><span><span class="kw">type</span> <span class="ty">User</span> <span class="kw">struct</span> { Name, Email <span class="ty">string</span> }</span></div>
+    <div class="cl"><span class="cn">2</span><span></span></div>
+    <div class="cl" id="defLine"><span class="cn">3</span><span><span class="kw">func</span> <span class="fn">formatUser</span>(u <span class="ty">User</span>) <span class="ty">string</span> {</span><span class="jump-pill" id="jumpPill">↗ 已跳到定义处</span></div>
+    <div class="cl"><span class="cn">4</span><span>    <span class="kw">return</span> <span class="str">"user: "</span> + u.Name <span class="cm">// 字符串不参与重命名</span></span></div>
+    <div class="cl"><span class="cn">5</span><span>}</span></div>
+    <div class="cl"><span class="cn">6</span><span><span class="kw">func</span> <span class="fn">main</span>() {</span></div>
+    <div class="cl"><span class="cn">7</span><span>    <span class="var-tok" id="v1" title="点击重命名">user</span> := <span class="ty">User</span>{Name: <span class="str">"Alice"</span>}</span></div>
+    <div class="cl" style="position:relative">
+      <span class="cn">8</span><span>    println(<span class="fn fn-link" id="fnCall" title="悬停看文档，点击跳定义">formatUser</span>(<span class="var-tok" id="v2">user</span>), <span class="var-tok" id="v3">user</span>.<span class="edit-box"><input class="edit-in" id="fieldIn" value="Name" placeholder="字段" spellcheck="false" aria-label="编辑结构体字段" /><div class="comp-menu" id="compMenu"><div class="comp-opt sel" data-v="Name"><span>Name</span><small>string</small></div><div class="comp-opt" data-v="Email"><span>Email</span><small>string</small></div></div></span>)</span>
+      <div class="hover-card" id="hoverCard"><span class="kw">func</span> <span class="fn">formatUser</span>(u <span class="ty">User</span>) <span class="ty">string</span><small>将 User 格式化为可读字符串</small></div>
+    </div>
+    <div class="cl"><span class="cn">9</span><span>}</span></div>
+    <div class="err-inline" id="errInline"></div>
+  </div>
+</div>
+
+<div class="devtools">
+  <div class="dt-head">
+    <span class="dt-title"><i class="live-dot"></i>LSP 管道抓包（stdio ⇄ gopls）</span>
+    <span class="dt-sub">点击任意一行展开原始 JSON-RPC</span>
+  </div>
+  <div class="trace-list" id="traceList"></div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const fieldIn = $('fieldIn'), compMenu = $('compMenu'), errInline = $('errInline');
+  const hoverCard = $('hoverCard'), defLine = $('defLine'), jumpPill = $('jumpPill');
+  const dirty = $('dirty'), memTag = $('memTag'), traceList = $('traceList');
+  const vEls = [$('v1'), $('v2'), $('v3')];
+
+  let ver = 1, reqId = 1, varName = 'user';
+
+  function compactJson(obj) {
+    return JSON.stringify(obj, null, 2)
+      .replace(/\{\n\s+"line": (\d+),\n\s+"character": (\d+)\n\s+\}/g, '{"line":$1,"character":$2}')
+      .replace(/\{\n\s+"start": (\{[^\n]+\}),\n\s+"end": (\{[^\n]+\})\n\s+\}/g, '{"start":$1,"end":$2}');
+  }
+
+  function pushTrace(dir, method, desc, ms, jsonObj, isErr = false) {
+    const body = JSON.stringify(jsonObj);
+    const raw = `Content-Length: ${new TextEncoder().encode(body).length}\n\n${compactJson(jsonObj)}`;
+    const item = document.createElement('div');
+    item.className = 'trace-item';
+    const cls = isErr ? 'err' : dir;
+    const arrow = dir === 'c2s' ? 'Client →' : '← Server';
+    item.innerHTML = `
+      <div class="trace-row">
+        <span class="t-dir ${cls}">${arrow}</span>
+        <span class="t-meth">${method}</span>
+        <span class="t-desc">${desc}</span>
+        <span class="t-ms">${ms} ms</span>
+      </div>
+      <div class="trace-raw"></div>
+    `;
+    item.querySelector('.trace-raw').textContent = raw;
+    item.querySelector('.trace-row').addEventListener('click', () => {
+      const wasOpen = item.classList.contains('open');
+      traceList.querySelectorAll('.trace-item.open').forEach((x) => x.classList.remove('open'));
+      if (!wasOpen) item.classList.add('open');
+    });
+    traceList.prepend(item);
+    while (traceList.children.length > 6) traceList.lastChild.remove();
+  }
+
+  function clearOverlays() {
+    compMenu.classList.remove('on');
+    hoverCard.classList.remove('on');
+    defLine.classList.remove('hl-jump');
+    jumpPill.classList.remove('on');
+  }
+
+  function onFieldChange(val) {
+    clearOverlays();
+    ver++;
+    dirty.classList.add('on');
+    memTag.textContent = `内存 v${ver}`;
+
+    pushTrace('c2s', 'textDocument/didChange', `增量同步内存改动（v${ver}，未落盘）`, 1, {
+      jsonrpc: '2.0',
+      method: 'textDocument/didChange',
+      params: { textDocument: { uri: 'file:///proj/main.go', version: ver }, contentChanges: [{ text: val }] }
+    });
+
+    if (val === '') {
+      const id = ++reqId;
+      pushTrace('c2s', 'textDocument/completion', '请求点号后的补全候选', 1, {
+        jsonrpc: '2.0', id, method: 'textDocument/completion',
+        params: { textDocument: { uri: 'file:///proj/main.go' }, position: { line: 7, character: 36 } }
+      });
+      setTimeout(() => {
+        pushTrace('s2c', `result #${id}`, '返回 2 个候选字段（Name, Email）', 3, {
+          jsonrpc: '2.0', id,
+          result: [{ label: 'Name', detail: 'string' }, { label: 'Email', detail: 'string' }]
+        });
+        fieldIn.classList.remove('bad');
+        errInline.classList.remove('on');
+        compMenu.classList.add('on');
+      }, 120);
+    } else if (val === 'Name' || val === 'Email') {
+      setTimeout(() => {
+        pushTrace('s2c', 'publishDiagnostics', '主动推送：0 个错误，消除红波浪线', 4, {
+          jsonrpc: '2.0', method: 'textDocument/publishDiagnostics',
+          params: { uri: 'file:///proj/main.go', diagnostics: [] }
+        });
+        fieldIn.classList.remove('bad');
+        errInline.classList.remove('on');
+      }, 120);
+    } else {
+      setTimeout(() => {
+        const msg = `${varName}.${val} undefined (type User has no field ${val})`;
+        pushTrace('s2c', 'publishDiagnostics', `主动推送报错：${varName}.${val} 未定义`, 5, {
+          jsonrpc: '2.0', method: 'textDocument/publishDiagnostics',
+          params: { uri: 'file:///proj/main.go', diagnostics: [{ range: { start: { line: 7, character: 36 }, end: { line: 7, character: 36 + val.length } }, severity: 1, message: msg }] }
+        }, true);
+        fieldIn.classList.add('bad');
+        errInline.textContent = `gopls：${msg}`;
+        errInline.classList.add('on');
+      }, 120);
+    }
+  }
+
+  function doHover() {
+    clearOverlays();
+    const id = ++reqId;
+    pushTrace('c2s', 'textDocument/hover', '询问光标下符号的类型与文档', 1, {
+      jsonrpc: '2.0', id, method: 'textDocument/hover',
+      params: { textDocument: { uri: 'file:///proj/main.go' }, position: { line: 7, character: 14 } }
+    });
+    setTimeout(() => {
+      pushTrace('s2c', `result #${id}`, '返回函数签名与注释 Markdown', 2, {
+        jsonrpc: '2.0', id,
+        result: { contents: { kind: 'markdown', value: '```go\nfunc formatUser(u User) string\n```\n将 User 格式化为可读字符串' } }
+      });
+      hoverCard.classList.add('on');
+    }, 100);
+  }
+
+  function doDef() {
+    clearOverlays();
+    const id = ++reqId;
+    pushTrace('c2s', 'textDocument/definition', '询问 formatUser 的定义位置', 1, {
+      jsonrpc: '2.0', id, method: 'textDocument/definition',
+      params: { textDocument: { uri: 'file:///proj/main.go' }, position: { line: 7, character: 14 } }
+    });
+    setTimeout(() => {
+      pushTrace('s2c', `result #${id}`, '返回目标位置 main.go 第 3 行', 2, {
+        jsonrpc: '2.0', id,
+        result: [{ uri: 'file:///proj/main.go', range: { start: { line: 2, character: 5 }, end: { line: 2, character: 15 } } }]
+      });
+      defLine.classList.add('hl-jump');
+      jumpPill.classList.add('on');
+    }, 100);
+  }
+
+  function doRename() {
+    clearOverlays();
+    const next = varName === 'user' ? 'account' : 'user';
+    const id = ++reqId;
+    pushTrace('c2s', 'textDocument/rename', `安全重命名 ${varName} → ${next}`, 1, {
+      jsonrpc: '2.0', id, method: 'textDocument/rename',
+      params: { textDocument: { uri: 'file:///proj/main.go' }, position: { line: 6, character: 5 }, newName: next }
+    });
+    setTimeout(() => {
+      pushTrace('s2c', `result #${id}`, '返回 3 处变量修改（跳过字符串）', 4, {
+        jsonrpc: '2.0', id,
+        result: { changes: { 'file:///proj/main.go': [
+          { range: { start: { line: 6, character: 4 }, end: { line: 6, character: 4 + varName.length } }, newText: next },
+          { range: { start: { line: 7, character: 23 }, end: { line: 7, character: 23 + varName.length } }, newText: next },
+          { range: { start: { line: 7, character: 30 }, end: { line: 7, character: 30 + varName.length } }, newText: next }
+        ] } }
+      });
+      varName = next;
+      ver++;
+      dirty.classList.add('on');
+      memTag.textContent = `内存 v${ver}`;
+      vEls.forEach((el) => {
+        el.textContent = varName;
+        el.classList.add('flash');
+        setTimeout(() => el.classList.remove('flash'), 600);
+      });
+      $('bRen').textContent = varName === 'user' ? '安全重命名' : '撤销重命名';
+      if (fieldIn.classList.contains('bad')) {
+        errInline.textContent = `gopls：${varName}.${fieldIn.value} undefined (type User has no field ${fieldIn.value})`;
+      }
+    }, 120);
+  }
+
+  fieldIn.addEventListener('input', () => onFieldChange(fieldIn.value.trim()));
+  compMenu.querySelectorAll('.comp-opt').forEach((opt) => {
+    opt.addEventListener('click', () => {
+      fieldIn.value = opt.dataset.v;
+      onFieldChange(opt.dataset.v);
+    });
+  });
+
+  $('fnCall').addEventListener('click', doDef);
+  $('fnCall').addEventListener('mouseenter', doHover);
+  $('fnCall').addEventListener('mouseleave', () => hoverCard.classList.remove('on'));
+  vEls.forEach((el) => el.addEventListener('click', doRename));
+
+  $('bTypo').addEventListener('click', () => { fieldIn.value = 'Nam'; fieldIn.focus(); onFieldChange('Nam'); });
+  $('bComp').addEventListener('click', () => { fieldIn.value = ''; fieldIn.focus(); onFieldChange(''); });
+  $('bHover').addEventListener('click', doHover);
+  $('bDef').addEventListener('click', doDef);
+  $('bRen').addEventListener('click', doRename);
+  $('bReset').addEventListener('click', () => {
+    ver = 1; reqId = 1; varName = 'user';
+    clearOverlays();
+    fieldIn.value = 'Name';
+    fieldIn.classList.remove('bad');
+    errInline.classList.remove('on');
+    dirty.classList.remove('on');
+    memTag.textContent = '内存 v1';
+    vEls.forEach((el) => { el.textContent = 'user'; });
+    $('bRen').textContent = '安全重命名';
+    traceList.innerHTML = '';
+    seed();
+  });
+
+  function seed() {
+    pushTrace('c2s', 'initialize', '拉起 gopls 子进程，交换能力清单', 1, {
+      jsonrpc: '2.0', id: 1, method: 'initialize',
+      params: { rootUri: 'file:///proj', capabilities: { textDocument: { completion: {}, definition: {} } } }
+    });
+    pushTrace('c2s', 'textDocument/didOpen', '同步 main.go 全文到服务端内存', 1, {
+      jsonrpc: '2.0', method: 'textDocument/didOpen',
+      params: { textDocument: { uri: 'file:///proj/main.go', languageId: 'go', version: 1, text: '...' } }
+    });
+  }
+  seed();
+})();
+</script>
+</body>
+</html>

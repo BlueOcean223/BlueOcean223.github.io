@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>同一段代码背后的四个能力图层</title>
+<style>
+:root {
+  --ink: #141413;
+  --ink-2: #4c4b46;
+  --muted: #7c7a72;
+  --border: #e5e4df;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; color: var(--ink); }
+body {
+  font-family: var(--font-sans);
+  padding: 18px 20px 16px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 4 Photoshop-style layer toggle chips */
+.layers {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+@media (max-width: 560px) {
+  .layers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.layer-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: #fafafa;
+  cursor: pointer;
+  text-align: left;
+  transition: all .18s ease;
+  font-family: inherit;
+}
+.layer-btn:hover { border-color: #c8c6be; }
+.layer-btn .l-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.layer-btn .l-sub {
+  font-size: 11px;
+  color: #9b9990;
+  font-family: var(--font-mono);
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d2d1ca;
+  transition: background .18s, box-shadow .18s;
+}
+
+/* Active colors per layer */
+.layer-btn[data-layer="ts"].on { border-color: #6366f1; background: #f5f5ff; }
+.layer-btn[data-layer="ts"].on .l-top { color: #3730a3; }
+.layer-btn[data-layer="ts"].on .dot { background: #6366f1; box-shadow: 0 0 0 3px rgba(99,102,241,.2); }
+
+.layer-btn[data-layer="lsp"].on { border-color: #0f8b6d; background: #effaf6; }
+.layer-btn[data-layer="lsp"].on .l-top { color: #0a5e4a; }
+.layer-btn[data-layer="lsp"].on .dot { background: #0f8b6d; box-shadow: 0 0 0 3px rgba(15,139,109,.2); }
+
+.layer-btn[data-layer="lint"].on { border-color: #d97706; background: #fffaf0; }
+.layer-btn[data-layer="lint"].on .l-top { color: #92400e; }
+.layer-btn[data-layer="lint"].on .dot { background: #d97706; box-shadow: 0 0 0 3px rgba(217,119,6,.2); }
+
+.layer-btn[data-layer="dap"].on { border-color: #e11d48; background: #fff1f2; }
+.layer-btn[data-layer="dap"].on .l-top { color: #9f1239; }
+.layer-btn[data-layer="dap"].on .dot { background: #e11d48; box-shadow: 0 0 0 3px rgba(225,29,72,.2); }
+
+/* Sleek code canvas */
+.code-frame {
+  background: #141517;
+  color: #c7c9d1;
+  border-radius: 12px;
+  border: 1px solid #26282d;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.9;
+  box-shadow: 0 8px 24px rgba(0,0,0,.08);
+}
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  background: #1b1d21;
+  border-bottom: 1px solid #26282d;
+  font-size: 11.5px;
+  color: #8b8f99;
+}
+.active-badges {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mini-tag {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  transition: opacity .2s;
+}
+.mini-tag.ts   { background: rgba(99,102,241,.22); color: #b4b7ff; }
+.mini-tag.lsp  { background: rgba(15,139,109,.24); color: #7ef0c7; }
+.mini-tag.lint { background: rgba(217,119,6,.22);  color: #fcd37b; }
+.mini-tag.dap  { background: rgba(225,29,72,.24);  color: #fda4af; }
+.mini-tag.off  { opacity: .18; }
+
+.code-body {
+  padding: 10px 0 12px;
+  overflow-x: auto;
+}
+.row {
+  display: flex;
+  align-items: baseline;
+  padding: 0 14px 0 0;
+  white-space: pre;
+  position: relative;
+  transition: background .25s;
+}
+.gutter {
+  width: 46px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-right: 12px;
+  color: #555963;
+  font-size: 11px;
+  user-select: none;
+}
+
+/* Layer 1: Tree-sitter syntax colors */
+.kw, .str, .num, .cm { transition: color .25s; }
+.on-ts .kw  { color: #c084fc; }
+.on-ts .str { color: #a3e635; }
+.on-ts .num { color: #f59e0b; }
+.on-ts .cm  { color: #6b7280; font-style: italic; }
+
+/* Layer 2: LSP semantic tokens, inlay hints, error squiggle, hover card */
+.sem-type, .sem-fn { transition: color .25s; }
+.on-lsp .sem-type { color: #38d39f; }
+.on-lsp .sem-fn   { color: #60a5fa; }
+
+.inlay {
+  display: inline-block;
+  font-size: 10.5px;
+  line-height: 1.4;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 4px;
+  background: rgba(56, 211, 159, 0.14);
+  color: #7ef0c7;
+  max-width: 0;
+  opacity: 0;
+  visibility: hidden;
+  overflow: hidden;
+  vertical-align: 1px;
+  transition: max-width .26s ease, opacity .2s ease, padding .2s ease;
+}
+.on-lsp .inlay { max-width: 100px; opacity: 1; visibility: visible; }
+:not(.on-lsp) .inlay { padding: 0; margin-left: 0; }
+
+.lsp-err { transition: all .22s; }
+.on-lsp .lsp-err {
+  text-decoration: underline wavy #f87171;
+  text-underline-offset: 3px;
+  color: #fca5a5;
+}
+.lsp-note {
+  margin-left: 10px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.14);
+  padding: 0 7px;
+  border-radius: 4px;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .22s;
+}
+.on-lsp .lsp-note { opacity: 1; visibility: visible; }
+
+/* Layer 3: Linter warning */
+.lint-warn { transition: all .22s; }
+.on-lint .lint-warn {
+  text-decoration: underline wavy #fbbf24;
+  text-underline-offset: 3px;
+}
+.lint-note {
+  margin-left: 10px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  color: #fcd37b;
+  background: rgba(251, 191, 36, 0.14);
+  padding: 0 7px;
+  border-radius: 4px;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .22s;
+}
+.on-lint .lint-note { opacity: 1; visibility: visible; }
+
+/* Layer 4: DAP breakpoint + paused line + runtime value */
+.bp {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #f43f5e;
+  box-shadow: 0 0 8px rgba(244, 63, 94, .65);
+  opacity: 0;
+  transform: scale(.4);
+  transition: opacity .22s, transform .22s;
+}
+.on-dap .bp { opacity: 1; transform: scale(1); }
+.on-dap .row.dap-cur { background: rgba(244, 63, 94, 0.14); }
+.dap-val {
+  margin-left: 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.18);
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  padding: 0 7px;
+  border-radius: 4px;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .22s;
+}
+.on-dap .dap-val { opacity: 1; visibility: visible; }
+
+.foot {
+  margin-top: 11px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.foot-btn {
+  border: 1px solid var(--border);
+  background: #fafafa;
+  color: var(--ink-2);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.foot-btn:hover { background: #f0efea; color: var(--ink); }
+</style>
+</head>
+<body>
+<div class="layers">
+  <button class="layer-btn on" data-layer="ts">
+    <span class="l-top"><span>语法高亮</span><i class="dot"></i></span>
+    <span class="l-sub">Tree-sitter</span>
+  </button>
+  <button class="layer-btn on" data-layer="lsp">
+    <span class="l-top"><span>语义与报错</span><i class="dot"></i></span>
+    <span class="l-sub">LSP (gopls)</span>
+  </button>
+  <button class="layer-btn" data-layer="lint">
+    <span class="l-top"><span>代码规范</span><i class="dot"></i></span>
+    <span class="l-sub">Linter</span>
+  </button>
+  <button class="layer-btn" data-layer="dap">
+    <span class="l-top"><span>断点调试</span><i class="dot"></i></span>
+    <span class="l-sub">DAP (delve)</span>
+  </button>
+</div>
+
+<div class="code-frame on-ts on-lsp" id="frame">
+  <div class="code-head">
+    <span>billing.go</span>
+    <div class="active-badges">
+      <span class="mini-tag ts" id="b-ts">Tree-sitter</span>
+      <span class="mini-tag lsp" id="b-lsp">LSP</span>
+      <span class="mini-tag lint off" id="b-lint">Linter</span>
+      <span class="mini-tag dap off" id="b-dap">DAP</span>
+    </div>
+  </div>
+  <div class="code-body">
+    <div class="row"><span class="gutter">1</span><span><span class="kw">func</span> <span class="sem-fn">calcTotal</span>(price <span class="sem-type">int</span>, tax <span class="sem-type">float64</span>) <span class="sem-type">float64</span> {</span></div>
+    <div class="row"><span class="gutter">2</span><span>    <span class="lint-warn">debugFlag</span> := <span class="kw">true</span><span class="lint-note">⚠ 规范检查：变量声明后未使用</span></span></div>
+    <div class="row dap-cur"><span class="gutter"><i class="bp"></i>3</span><span>    base<span class="inlay">: float64</span> := <span class="sem-type">float64</span>(price) * (<span class="num">1</span> + tax)<span class="dap-val">⏸ price=200, tax=0.08</span></span></div>
+    <div class="row"><span class="gutter">4</span><span>    <span class="kw">if</span> base &gt; <span class="num">100</span> {</span></div>
+    <div class="row"><span class="gutter">5</span><span>        <span class="kw">return</span> base - <span class="lsp-err">"10"</span><span class="lsp-note">✕ LSP 类型报错：不能拿 float64 减 string</span></span></div>
+    <div class="row"><span class="gutter">6</span><span>    }</span></div>
+    <div class="row"><span class="gutter">7</span><span>    <span class="kw">return</span> base <span class="cm">// 正常返回</span></span></div>
+    <div class="row"><span class="gutter">8</span><span>}</span></div>
+  </div>
+</div>
+
+<div class="foot">
+  <span id="desc">试试把「语义与报错」关掉，会发现关键字配色还在（那是 Tree-sitter），但类型推断和红波浪线全消失了。</span>
+  <button class="foot-btn" id="allBtn">全开 / 全关</button>
+</div>
+
+<script>
+(() => {
+  const frame = document.getElementById('frame');
+  const desc = document.getElementById('desc');
+  const btns = [...document.querySelectorAll('.layer-btn')];
+  const state = { ts: true, lsp: true, lint: false, dap: false };
+
+  const NOTES = {
+    ts:   'Tree-sitter 在编辑器进程内毫秒级解析单文件语法树，负责关键字、字符串和注释的基础着色。',
+    lsp:  'LSP（gopls）提供跨上下文的语义能力：内联类型提示、区分函数/类型名、发现类型不匹配并标红。',
+    lint: 'Linter（如 golangci-lint / ruff）负责风格与代码规范检查，常通过 LSP 通道把警告带回编辑器。',
+    dap:  'DAP（Debug Adapter Protocol）负责运行时的断点、单步停住和内存变量查看，与静态分析的 LSP 相互独立。',
+  };
+
+  function sync(lastKey) {
+    Object.keys(state).forEach((k) => {
+      frame.classList.toggle('on-' + k, state[k]);
+      document.getElementById('b-' + k).classList.toggle('off', !state[k]);
+      btns.find((b) => b.dataset.layer === k).classList.toggle('on', state[k]);
+    });
+    const active = Object.keys(state).filter((k) => state[k]);
+    if (active.length === 0) {
+      desc.textContent = '四层全关掉，代码就只剩纯文本——编辑器本身原本就只是一个记事本。';
+    } else if (active.length === 4) {
+      desc.textContent = '四层叠在一起，就是现代 IDE 给你的完整错觉：其实背后是四个分工明确的工具在同时干活。';
+    } else if (lastKey) {
+      desc.textContent = NOTES[lastKey];
+    }
+  }
+
+  btns.forEach((b) => {
+    b.addEventListener('click', () => {
+      const k = b.dataset.layer;
+      state[k] = !state[k];
+      sync(k);
+    });
+  });
+
+  document.getElementById('allBtn').addEventListener('click', () => {
+    const allOn = Object.values(state).every(Boolean);
+    Object.keys(state).forEach((k) => { state[k] = !allOn; });
+    sync();
+  });
+})();
+</script>
+</body>
+</html>

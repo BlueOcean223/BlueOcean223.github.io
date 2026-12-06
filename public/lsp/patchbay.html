@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>M × N 与 M + N 的连线复杂度</title>
+<style>
+:root {
+  --ink: #111110;
+  --ink-2: #4b4a45;
+  --muted: #7c7a72;
+  --paper: #ffffff;
+  --surface: #f7f7f5;
+  --line: #e5e4df;
+  --indigo: #3b5bdb;
+  --teal: #0f8b6d;
+  --crimson: #d9483b;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--paper); color: var(--ink); }
+body {
+  font-family: var(--font-sans);
+  padding: 18px 20px 16px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Header: tactile studio controls */
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.sliders {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.ctrl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.ctrl strong {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--ink);
+  min-width: 14px;
+  text-align: center;
+}
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 78px;
+  height: 4px;
+  border-radius: 99px;
+  background: #deddd7;
+  outline: none;
+  cursor: pointer;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ink);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(0,0,0,.25);
+  cursor: pointer;
+}
+
+/* Physical toggle switch */
+.toggle-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+.toggle-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.switch {
+  position: relative;
+  width: 46px;
+  height: 24px;
+  border-radius: 999px;
+  background: #d9483b;
+  transition: background .28s cubic-bezier(.4,0,.2,1);
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.switch[aria-checked="true"] { background: var(--teal); }
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0,0,0,.22);
+  transition: transform .28s cubic-bezier(.34,1.56,.64,1);
+}
+.switch[aria-checked="true"]::after { transform: translateX(22px); }
+
+/* Canvas viewport */
+.stage-wrap {
+  position: relative;
+  border-radius: 12px;
+  background: #141517;
+  background-image: radial-gradient(rgba(255,255,255,.07) 1px, transparent 1px);
+  background-size: 18px 18px;
+  overflow: hidden;
+  border: 1px solid #26282d;
+}
+canvas {
+  display: block;
+  width: 100%;
+  height: 310px;
+  cursor: default;
+}
+
+/* Bottom architectural metric bar */
+.foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.metric {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.big-num {
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  transition: color .25s;
+}
+.big-num.bad { color: var(--crimson); }
+.big-num.good { color: var(--teal); }
+.formula {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.formula code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--surface);
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+}
+.tip {
+  font-size: 12px;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="sliders">
+    <label class="ctrl">
+      <span>编辑器</span>
+      <input type="range" id="rEd" min="2" max="6" value="4" />
+      <strong id="vEd">4</strong>
+    </label>
+    <label class="ctrl">
+      <span>编程语言</span>
+      <input type="range" id="rLg" min="2" max="6" value="4" />
+      <strong id="vLg">4</strong>
+    </label>
+  </div>
+  <label class="toggle-wrap" for="lspToggle">
+    <span class="toggle-label" id="toggleTxt">LSP 关闭</span>
+    <button class="switch" id="lspToggle" role="switch" aria-checked="false" aria-label="切换 LSP 协议"></button>
+  </label>
+</div>
+
+<div class="stage-wrap">
+  <canvas id="cv"></canvas>
+</div>
+
+<div class="foot">
+  <div class="metric">
+    <span class="big-num bad" id="bigNum">16</span>
+    <span class="formula" id="formula"><code>4 × 4</code> 套独立语言插件</span>
+  </div>
+  <span class="tip" id="tip">拖动滑块增加编辑器或语言，再打开右上角 LSP 开关</span>
+</div>
+
+<script>
+(() => {
+  const EDITORS = [
+    { name: 'VS Code', sub: 'Client' },
+    { name: 'Neovim',  sub: 'vim.lsp' },
+    { name: 'Zed',     sub: 'Client' },
+    { name: 'Emacs',   sub: 'Eglot' },
+    { name: 'Helix',   sub: 'Client' },
+    { name: 'Sublime', sub: 'LSP' },
+  ];
+  const LANGS = [
+    { name: 'Go',         srv: 'gopls' },
+    { name: 'Rust',       srv: 'rust-analyzer' },
+    { name: 'Python',     srv: 'pyright' },
+    { name: 'TypeScript', srv: 'vtsls' },
+    { name: 'C / C++',    srv: 'clangd' },
+    { name: 'Java',       srv: 'jdtls' },
+  ];
+
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  const rEd = document.getElementById('rEd');
+  const rLg = document.getElementById('rLg');
+  const vEd = document.getElementById('vEd');
+  const vLg = document.getElementById('vLg');
+  const lspToggle = document.getElementById('lspToggle');
+  const toggleTxt = document.getElementById('toggleTxt');
+  const bigNum = document.getElementById('bigNum');
+  const formula = document.getElementById('formula');
+  const tip = document.getElementById('tip');
+
+  let nEd = 4, nLg = 4;
+  let lspOn = false;
+  let morph = 0;       // 0 = direct M*N, 1 = LSP M+N
+  let morphVel = 0;
+  let hover = null;    // { side: 'ed'|'lg', idx: number }
+  let W = 640, H = 310;
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = cv.getBoundingClientRect();
+    W = Math.max(320, Math.round(rect.width));
+    H = 310;
+    cv.width = W * dpr;
+    cv.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  function nodePos(side, i, count) {
+    const padX = W < 480 ? 14 : 26;
+    const nw = W < 480 ? 96 : 122;
+    const nh = 34;
+    const x = side === 'ed' ? padX : W - padX - nw;
+    const top = 38, bot = H - 24;
+    const cy = count === 1 ? (top + bot) / 2 : top + (i / (count - 1)) * (bot - top);
+    return { x, y: cy - nh / 2, w: nw, h: nh, cx: side === 'ed' ? x + nw : x, cy };
+  }
+
+  function updateMetric() {
+    vEd.textContent = nEd;
+    vLg.textContent = nLg;
+    if (lspOn) {
+      bigNum.textContent = nEd + nLg;
+      bigNum.className = 'big-num good';
+      formula.innerHTML = `<code>${nEd} + ${nLg}</code> 套实现（各自只对接一次 LSP）`;
+      toggleTxt.textContent = 'LSP 开启';
+    } else {
+      bigNum.textContent = nEd * nLg;
+      bigNum.className = 'big-num bad';
+      formula.innerHTML = `<code>${nEd} × ${nLg}</code> 套互不兼容的插件`;
+      toggleTxt.textContent = 'LSP 关闭';
+    }
+    if (hover) {
+      if (lspOn) {
+        tip.textContent = hover.side === 'ed'
+          ? `${EDITORS[hover.idx].name} 接一次 LSP，右侧 ${nLg} 种语言全部可用`
+          : `${LANGS[hover.idx].srv} 写一次 LSP，左侧 ${nEd} 款编辑器全部通用`;
+      } else {
+        tip.textContent = hover.side === 'ed'
+          ? `${EDITORS[hover.idx].name} 要单独维护 ${nLg} 套语言插件`
+          : `${LANGS[hover.idx].name} 必须针对 ${nEd} 款编辑器各重写一遍`;
+      }
+    } else {
+      tip.textContent = lspOn
+        ? '鼠标移到任意编辑器或语言服务器上，看它只连着 1 根线'
+        : '拖动滑块加到 6 × 6 试试，再点右上角打开 LSP';
+    }
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawCable(x1, y1, x2, y2, sag, color, width, alpha) {
+    const mx = (x1 + x2) / 2;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.bezierCurveTo(mx, y1 + sag, mx, y2 + sag, x2, y2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function bezierPt(p0, p1, p2, p3, t) {
+    const u = 1 - t;
+    return {
+      x: u*u*u*p0.x + 3*u*u*t*p1.x + 3*u*t*t*p2.x + t*t*t*p3.x,
+      y: u*u*u*p0.y + 3*u*u*t*p1.y + 3*u*t*t*p2.y + t*t*t*p3.y,
+    };
+  }
+
+  function render(now) {
+    const target = lspOn ? 1 : 0;
+    if (reduce) {
+      morph = target;
+    } else {
+      const force = (target - morph) * 0.16;
+      morphVel = (morphVel + force) * 0.72;
+      morph += morphVel;
+      if (Math.abs(target - morph) < 0.001 && Math.abs(morphVel) < 0.001) {
+        morph = target;
+        morphVel = 0;
+      }
+    }
+
+    ctx.clearRect(0, 0, W, H);
+
+    // Column captions
+    const p0Ed = nodePos('ed', 0, nEd);
+    const p0Lg = nodePos('lg', 0, nLg);
+    ctx.font = '600 11px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillStyle = '#8b8f99';
+    ctx.textAlign = 'left';
+    ctx.fillText(`编辑器 (${nEd})`, p0Ed.x, 20);
+    ctx.textAlign = 'right';
+    ctx.fillText(morph > 0.5 ? `语言服务器 (${nLg})` : `编程语言 (${nLg})`, p0Lg.x + p0Lg.w, 20);
+
+    const hubW = W < 480 ? 86 : 114;
+    const hubH = 128;
+    const hubX = W / 2 - hubW / 2;
+    const hubY = H / 2 - hubH / 2 + 8;
+    const hubCy = hubY + hubH / 2;
+
+    // 1. Direct M*N tangled cables (fade out as morph -> 1)
+    if (morph < 0.99) {
+      const aBase = 1 - morph;
+      for (let ei = 0; ei < nEd; ei++) {
+        const a = nodePos('ed', ei, nEd);
+        for (let li = 0; li < nLg; li++) {
+          const b = nodePos('lg', li, nLg);
+          const hit = hover && ((hover.side === 'ed' && hover.idx === ei) || (hover.side === 'lg' && hover.idx === li));
+          const sag = 10 + ((ei + li) % 3) * 8 * aBase;
+          const col = hit ? '#ff6b5b' : '#e05a4d';
+          const alpha = (hover ? (hit ? 0.92 : 0.09) : Math.max(0.22, 0.55 - (nEd * nLg) * 0.008)) * aBase;
+          const lw = hit ? 2 : 1.25;
+          // Pull control points toward center hub while morphing
+          const cx1 = a.cx + (hubX - a.cx) * morph;
+          const cx2 = b.cx - (b.cx - (hubX + hubW)) * morph;
+          const cy1 = a.cy + (hubCy - a.cy) * morph * 0.5 + sag;
+          const cy2 = b.cy + (hubCy - b.cy) * morph * 0.5 + sag;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = lw;
+          ctx.beginPath();
+          ctx.moveTo(a.cx, a.cy);
+          ctx.bezierCurveTo((a.cx + b.cx) / 2, cy1, (a.cx + b.cx) / 2, cy2, b.cx, b.cy);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    // 2. Clean M+N LSP bus traces (fade in as morph -> 1)
+    if (morph > 0.01) {
+      const t = (now || 0) * 0.00055;
+      // Left fan-in
+      for (let ei = 0; ei < nEd; ei++) {
+        const a = nodePos('ed', ei, nEd);
+        const portY = hubY + 22 + (nEd === 1 ? (hubH - 44) / 2 : (ei / (nEd - 1)) * (hubH - 44));
+        const active = !hover || hover.side === 'lg' || (hover.side === 'ed' && hover.idx === ei);
+        const p0 = { x: a.cx, y: a.cy };
+        const p3 = { x: hubX, y: portY };
+        const mx = (p0.x + p3.x) / 2;
+        const p1 = { x: mx, y: p0.y };
+        const p2 = { x: mx, y: p3.y };
+        drawCable(p0.x, p0.y, p3.x, p3.y, 0, active ? '#6ea8fe' : '#3a3e48', active ? 2 : 1.2, (active ? 0.88 : 0.25) * morph);
+
+        if (active && !reduce && morph > 0.6) {
+          const prog = (t + ei * 0.21) % 1;
+          const pt = bezierPt(p0, p1, p2, p3, prog);
+          ctx.save();
+          ctx.globalAlpha = morph;
+          ctx.fillStyle = '#9ec5fe';
+          ctx.shadowColor = '#6ea8fe';
+          ctx.shadowBlur = 8;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Right fan-out
+      for (let li = 0; li < nLg; li++) {
+        const b = nodePos('lg', li, nLg);
+        const portY = hubY + 22 + (nLg === 1 ? (hubH - 44) / 2 : (li / (nLg - 1)) * (hubH - 44));
+        const active = !hover || hover.side === 'ed' || (hover.side === 'lg' && hover.idx === li);
+        const p0 = { x: hubX + hubW, y: portY };
+        const p3 = { x: b.cx, y: b.cy };
+        const mx = (p0.x + p3.x) / 2;
+        const p1 = { x: mx, y: p0.y };
+        const p2 = { x: mx, y: p3.y };
+        drawCable(p0.x, p0.y, p3.x, p3.y, 0, active ? '#38d39f' : '#3a3e48', active ? 2 : 1.2, (active ? 0.88 : 0.25) * morph);
+
+        if (active && !reduce && morph > 0.6) {
+          const prog = (t + 0.45 + li * 0.19) % 1;
+          const pt = bezierPt(p0, p1, p2, p3, prog);
+          ctx.save();
+          ctx.globalAlpha = morph;
+          ctx.fillStyle = '#7ef0c7';
+          ctx.shadowColor = '#38d39f';
+          ctx.shadowBlur = 8;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Central LSP Hub module
+      ctx.save();
+      ctx.globalAlpha = morph;
+      const scale = 0.86 + 0.14 * morph;
+      ctx.translate(W / 2, hubCy);
+      ctx.scale(scale, scale);
+      ctx.translate(-W / 2, -hubCy);
+
+      roundRect(hubX, hubY, hubW, hubH, 14);
+      const grad = ctx.createLinearGradient(hubX, hubY, hubX, hubY + hubH);
+      grad.addColorStop(0, '#222831');
+      grad.addColorStop(1, '#191d24');
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.strokeStyle = '#38d39f';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Status LED
+      ctx.fillStyle = '#38d39f';
+      ctx.beginPath();
+      ctx.arc(W / 2, hubY + 26, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#f8f9fa';
+      ctx.font = '700 16px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillText('LSP', W / 2, hubY + 56);
+
+      ctx.fillStyle = '#8be8c6';
+      ctx.font = '500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText('JSON-RPC 2.0', W / 2, hubY + 78);
+
+      ctx.fillStyle = '#8b8f99';
+      ctx.font = '500 10px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillText('统一标准协议', W / 2, hubY + 102);
+      ctx.restore();
+    }
+
+    // 3. Editor & Language hardware chips
+    for (let ei = 0; ei < nEd; ei++) {
+      const p = nodePos('ed', ei, nEd);
+      const hi = hover && hover.side === 'ed' && hover.idx === ei;
+      const dim = hover && hover.side === 'ed' && hover.idx !== ei;
+      ctx.save();
+      ctx.globalAlpha = dim ? 0.35 : 1;
+      roundRect(p.x, p.y, p.w, p.h, 8);
+      ctx.fillStyle = hi ? '#263042' : '#1e2128';
+      ctx.fill();
+      ctx.strokeStyle = hi ? '#6ea8fe' : (morph > 0.5 ? '#354866' : '#433537');
+      ctx.lineWidth = hi ? 1.8 : 1.1;
+      ctx.stroke();
+
+      // Port pin
+      ctx.fillStyle = morph > 0.5 ? '#6ea8fe' : '#e05a4d';
+      ctx.beginPath();
+      ctx.arc(p.cx, p.cy, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#f1f3f5';
+      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillText(EDITORS[ei].name, p.x + 11, p.y + 15);
+      ctx.fillStyle = '#8b8f99';
+      ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText(morph > 0.5 ? EDITORS[ei].sub : '私有 API', p.x + 11, p.y + 28);
+      ctx.restore();
+    }
+
+    for (let li = 0; li < nLg; li++) {
+      const p = nodePos('lg', li, nLg);
+      const hi = hover && hover.side === 'lg' && hover.idx === li;
+      const dim = hover && hover.side === 'lg' && hover.idx !== li;
+      ctx.save();
+      ctx.globalAlpha = dim ? 0.35 : 1;
+      roundRect(p.x, p.y, p.w, p.h, 8);
+      ctx.fillStyle = hi ? '#1f352e' : '#1e2128';
+      ctx.fill();
+      ctx.strokeStyle = hi ? '#38d39f' : (morph > 0.5 ? '#2d5748' : '#433537');
+      ctx.lineWidth = hi ? 1.8 : 1.1;
+      ctx.stroke();
+
+      // Port pin
+      ctx.fillStyle = morph > 0.5 ? '#38d39f' : '#e05a4d';
+      ctx.beginPath();
+      ctx.arc(p.cx, p.cy, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#f1f3f5';
+      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillText(morph > 0.5 ? LANGS[li].srv : LANGS[li].name, p.x + 12, p.y + 15);
+      ctx.fillStyle = '#8b8f99';
+      ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText(morph > 0.5 ? LANGS[li].name : `${nEd} 份重复实现`, p.x + 12, p.y + 28);
+      ctx.restore();
+    }
+
+    requestAnimationFrame(render);
+  }
+
+  function hitTest(mx, my) {
+    for (let ei = 0; ei < nEd; ei++) {
+      const p = nodePos('ed', ei, nEd);
+      if (mx >= p.x && mx <= p.x + p.w && my >= p.y && my <= p.y + p.h) return { side: 'ed', idx: ei };
+    }
+    for (let li = 0; li < nLg; li++) {
+      const p = nodePos('lg', li, nLg);
+      if (mx >= p.x && mx <= p.x + p.w && my >= p.y && my <= p.y + p.h) return { side: 'lg', idx: li };
+    }
+    return null;
+  }
+
+  cv.addEventListener('mousemove', (e) => {
+    const r = cv.getBoundingClientRect();
+    const h = hitTest(e.clientX - r.left, e.clientY - r.top);
+    const changed = JSON.stringify(h) !== JSON.stringify(hover);
+    hover = h;
+    cv.style.cursor = h ? 'pointer' : 'default';
+    if (changed) updateMetric();
+  });
+  cv.addEventListener('mouseleave', () => {
+    if (hover) { hover = null; updateMetric(); }
+  });
+
+  rEd.addEventListener('input', () => { nEd = Number(rEd.value); hover = null; updateMetric(); });
+  rLg.addEventListener('input', () => { nLg = Number(rLg.value); hover = null; updateMetric(); });
+  lspToggle.addEventListener('click', () => {
+    lspOn = !lspOn;
+    lspToggle.setAttribute('aria-checked', String(lspOn));
+    updateMetric();
+  });
+
+  updateMetric();
+  requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>
