@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>断点挪走以后，上一轮写下的快照还能不能读到</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+:root {
+  --ink: #141413;
+  --soft: #3d3c38;
+  --muted: #5e5d59;
+  --faint: #87867f;
+  --rule: #d8d4c7;
+  --wash: #f0eee6;
+  --ivory: #faf9f5;
+  --kept: #2f5d50;
+  --redo: #d97757;
+  --redo-deep: #a8492a;
+  --redo-tint: #fdf3ee;
+  --sans: 'Inter', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Hiragino Sans GB', sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; }
+body {
+  font-family: var(--sans);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 16px 18px 14px;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.modes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+}
+.modes button {
+  border: 0;
+  background: none;
+  padding: 5px 12px;
+  border-radius: 5px;
+  font-weight: 500;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.modes button:hover { color: var(--ink); }
+.modes button[aria-pressed="true"] { background: var(--wash); color: var(--ink); }
+.modes small { font-size: 11px; font-weight: 400; color: var(--faint); margin-left: 5px; }
+.replay {
+  border: 1px solid var(--rule);
+  background: #fff;
+  border-radius: 7px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.replay:hover { background: var(--ivory); }
+
+.rows { margin-top: 16px; }
+.row {
+  display: grid;
+  grid-template-columns: 50px minmax(0, 1fr) 132px;
+  column-gap: 12px;
+  align-items: start;
+}
+.row + .row { margin-top: 34px; }
+.who { font-size: 12.5px; font-weight: 600; line-height: 44px; white-space: nowrap; }
+.strip { position: relative; }
+
+.cells { position: relative; display: flex; height: 44px; background: var(--ivory); }
+.cells::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--ink);
+  pointer-events: none;
+}
+.cell {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  color: var(--soft);
+  transition: background-color .3s ease, color .3s ease;
+}
+.cell + .cell { border-left: 1px solid rgba(20, 20, 19, .35); }
+.cell .i { font-size: 10.5px; color: var(--faint); transition: color .3s ease; }
+.cell .t { font-size: 12px; font-weight: 500; }
+.cell.kept { background: var(--kept); color: #fff; }
+.cell.kept .i { color: rgba(255, 255, 255, .7); }
+.cell.kept + .cell.kept { border-left-color: rgba(255, 255, 255, .4); }
+.cell.waste {
+  background:
+    repeating-linear-gradient(135deg, var(--redo) 0 1.5px, transparent 1.5px 7px),
+    var(--redo-tint);
+}
+.cell.waste .i, .cell.waste .t { background: #fff; padding: 0 5px; color: var(--redo-deep); }
+.cell.waste .i { border-radius: 3px 3px 0 0; }
+.cell.waste .t { border-radius: 3px; }
+.cell.swapped { box-shadow: inset 0 0 0 2px var(--redo-deep); color: var(--redo-deep); }
+
+/* 请求里的断点 */
+.stops { position: relative; height: 12px; }
+.stop { position: absolute; top: 3px; transform: translateX(-50%); }
+.stop svg { display: block; overflow: visible; }
+.stop path { fill: #fff; stroke: var(--ink); stroke-width: 1.4; stroke-linejoin: round; transition: fill .2s, stroke .2s; }
+.stop.hit path { fill: var(--kept); stroke: var(--kept); }
+.link {
+  position: absolute;
+  top: -22px;
+  height: 22px;
+  width: 0;
+  border-left: 1.5px dashed var(--kept);
+  opacity: 0;
+  transition: opacity .2s;
+}
+.link.on { opacity: 1; }
+
+/* 这一轮哪里变了 */
+.note {
+  position: absolute;
+  top: -27px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  background: var(--redo-deep);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 19px;
+  padding: 0 7px;
+  border-radius: 4px;
+}
+.note::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 19px;
+  margin-left: -1px;
+  width: 2px;
+  height: 8px;
+  background: var(--redo-deep);
+}
+
+/* 比对前缀的游标 */
+.cur {
+  position: absolute;
+  top: -4px;
+  width: 2px;
+  height: 52px;
+  margin-left: -1px;
+  background: var(--ink);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.nums { font-size: 12.5px; color: var(--muted); line-height: 22px; min-height: 44px; }
+.nums span { display: block; }
+.nums b { font-size: 15px; font-weight: 600; color: var(--ink); margin-left: 5px; }
+.nums .wait { color: var(--faint); }
+
+.say { margin: 14px 0 0; font-size: 13.5px; line-height: 1.6; color: var(--soft); min-height: 43px; }
+.led {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 20px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+.sw { display: inline-block; width: 16px; height: 10px; margin-right: 6px; vertical-align: -1px; }
+.sw.kept { background: var(--kept); }
+.sw.waste { background: repeating-linear-gradient(135deg, var(--redo) 0 1.5px, transparent 1.5px 5px), var(--redo-tint); }
+.sw.rest { background: var(--ivory); box-shadow: inset 0 0 0 1px var(--ink); }
+.led svg { margin-right: 6px; vertical-align: -1px; overflow: visible; }
+.led path { fill: #fff; stroke: var(--ink); stroke-width: 1.4; stroke-linejoin: round; }
+.foot { margin: 6px 0 0; font-size: 12px; color: var(--faint); }
+
+@media (max-width: 600px) {
+  .row { grid-template-columns: minmax(0, 1fr); }
+  .who { line-height: 1.5; margin-bottom: 4px; }
+  .row + .row { margin-top: 14px; }
+  .row.second .who { margin-bottom: 30px; }
+  .nums { min-height: 0; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 0 16px; }
+  .nums span { display: inline; }
+  .cell .t { font-size: 11px; }
+  .say { min-height: 108px; }
+  .modes small { display: none; }
+  .modes button { padding: 5px 9px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cell, .stop path, .link { transition: none; }
+}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="modes" role="group" aria-label="三组对照">
+    <button data-g="moved" aria-pressed="true">断点挪到新首图前<small>moved</small></button>
+    <button data-g="stable" aria-pressed="false">断点留在原处<small>stable</small></button>
+    <button data-g="late" aria-pressed="false">驱逐后才补断点<small>late</small></button>
+  </div>
+  <button class="replay" id="replay">再放一遍</button>
+</div>
+
+<div class="rows">
+  <div class="row">
+    <div class="who">第 1 轮</div>
+    <div class="strip">
+      <div class="cells" id="c1"></div>
+      <div class="stops" id="s1"></div>
+    </div>
+    <div class="nums"><span>冷启动，全部写入</span></div>
+  </div>
+  <div class="row second">
+    <div class="who">第 2 轮</div>
+    <div class="strip">
+      <span class="note" id="note">截图 ① 换成了占位符</span>
+      <div class="link" id="link"></div>
+      <div class="cells" id="c2"></div>
+      <div class="cur" id="cur"></div>
+      <div class="stops" id="s2"></div>
+    </div>
+    <div class="nums" id="n2" aria-live="polite"></div>
+  </div>
+</div>
+
+<p class="say" id="say"></p>
+<ul class="led">
+  <li><span class="sw kept"></span>读回缓存</li>
+  <li><span class="sw waste"></span>内容没变，仍要重写</li>
+  <li><span class="sw rest"></span>新写入</li>
+  <li><svg width="12" height="10" viewBox="0 0 12 10" aria-hidden="true"><path d="M6 1 11 9H1Z"/></svg>这一轮请求里的断点</li>
+</ul>
+<p class="foot">按文中三组请求画的示意图，格子宽度不按 token 比例。第 2 轮的读回和写入是实测数字。</p>
+
+<script>
+(() => {
+  const TRI = '<svg width="12" height="10" viewBox="0 0 12 10" aria-hidden="true"><path d="M6 1 11 9H1Z"/></svg>';
+  const W = [1.1, 3.4, 1.5, 1.3, 1.4, 1.2];
+  const SUM = W.reduce((a, b) => a + b, 0);
+  const edge = (n) => W.slice(0, n).reduce((a, b) => a + b, 0) / SUM * 100; // 第 n 条消息之前的位置
+  const TURN1 = ['说明', '长文本', '截图 ①', '笔记'];
+  const TURN2 = ['说明', '长文本', '占位符', '笔记', '截图 ②', '提问'];
+
+  // 断点打在第几条消息后面
+  const GROUPS = {
+    moved: {
+      s1: [2, 4], s2: [4, 6], kept: 2, read: '3,823', write: '829',
+      say: '第 2 轮的请求里，#1 后面已经不带断点，断点挪到了新的首图前面，也就是 #3 后面。上游照样读到第 1 轮在 #1 后面写下的快照，读回 3,823，只写入 829。',
+    },
+    stable: {
+      s1: [2, 4], s2: [2, 6], kept: 2, read: '3,823', write: '829',
+      say: '两轮都在 #1 后面打断点。第 2 轮从这份快照读回 3,823，只写入 829，比全部重写少 82.2%。',
+    },
+    late: {
+      s1: [4], s2: [2, 6], kept: 0, read: '0', write: '4,652',
+      say: '第 1 轮没在 #1 后面打断点，缓存里就没有这份快照。第 2 轮补上断点也读不到东西，4,652 全部写入。',
+    },
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const c1 = $('c1'), c2 = $('c2'), s1 = $('s1'), s2 = $('s2'), n2 = $('n2'), cur = $('cur'), link = $('link'), note = $('note');
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let group = 'moved';
+  let run = 0;
+
+  const cells = (names) => names.map((t, i) =>
+    `<div class="cell" style="flex:${W[i]} 1 0"><span class="i">#${i}</span><span class="t">${t}</span></div>`).join('');
+  const stops = (list, scale) => list.map((n) => `<span class="stop" data-n="${n}" style="left:${(edge(n) / scale * 100).toFixed(3)}%">${TRI}</span>`).join('');
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function layout() {
+    const g = GROUPS[group];
+    document.querySelectorAll('.modes button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.g === group)));
+    const w1 = edge(4);
+    c1.style.width = s1.style.width = w1 + '%';
+    c1.innerHTML = cells(TURN1);
+    s1.innerHTML = stops(g.s1, w1);
+    c2.innerHTML = cells(TURN2);
+    c2.children[2].classList.add('swapped');
+    s2.innerHTML = stops(g.s2, 100);
+    note.style.left = (edge(2) + edge(3)) / 2 + '%';
+    link.style.left = edge(2) + '%';
+    link.classList.remove('on');
+    cur.style.opacity = 0;
+    $('say').textContent = g.say;
+  }
+
+  function finish() {
+    const g = GROUPS[group];
+    [...c2.children].forEach((el, i) => {
+      el.classList.toggle('kept', i < g.kept);
+      el.classList.toggle('waste', i >= g.kept && i < 2);
+    });
+    const hit = g.kept ? s1.querySelector('[data-n="2"]') : null;
+    if (hit) hit.classList.add('hit');
+    link.classList.toggle('on', Boolean(hit));
+    cur.style.opacity = 0;
+    n2.innerHTML = `<span>读回<b>${g.read}</b></span> <span>写入<b>${g.write}</b></span>`;
+  }
+
+  async function play() {
+    const id = ++run;
+    const g = GROUPS[group];
+    layout();
+    if (still) return finish();
+    const alive = () => id === run;
+
+    n2.innerHTML = '<span class="wait">从头比对前缀</span>';
+    cur.style.left = '0%';
+    cur.style.background = 'var(--ink)';
+    cur.style.opacity = 1;
+    await cur.animate([{ left: '0%' }, { left: edge(2) + '%' }], { duration: 800, easing: 'linear', fill: 'forwards' }).finished;
+    if (!alive()) return;
+    cur.style.left = edge(2) + '%';
+    cur.style.background = 'var(--redo-deep)';
+    n2.innerHTML = '<span class="wait">到 #2 对不上了，往回找最近的快照</span>';
+    await sleep(650);
+    if (!alive()) return;
+
+    if (!g.kept) {
+      cur.getAnimations().forEach((a) => a.cancel());
+      await cur.animate([{ left: edge(2) + '%' }, { left: '0%' }], { duration: 600, easing: 'ease-in-out', fill: 'forwards' }).finished;
+      if (!alive()) return;
+      cur.style.left = '0%';
+      await sleep(200);
+      if (!alive()) return;
+    }
+    cur.getAnimations().forEach((a) => a.cancel());
+    finish();
+  }
+
+  document.querySelectorAll('.modes button').forEach((b) => b.addEventListener('click', () => { group = b.dataset.g; play(); }));
+  $('replay').addEventListener('click', play);
+
+  layout();
+  finish();
+})();
+</script>
+</body>
+</html>

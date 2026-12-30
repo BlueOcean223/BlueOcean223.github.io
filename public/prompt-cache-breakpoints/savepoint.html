@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>改动落在哪里，缓存就读回到它前面最近的快照</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+:root {
+  --ink: #141413;
+  --soft: #3d3c38;
+  --muted: #5e5d59;
+  --faint: #87867f;
+  --rule: #d8d4c7;
+  --wash: #f0eee6;
+  --ivory: #faf9f5;
+  --kept: #2f5d50;
+  --redo: #d97757;
+  --redo-deep: #a8492a;
+  --redo-tint: #fdf3ee;
+  --sans: 'Inter', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Hiragino Sans GB', sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; }
+body {
+  font-family: var(--sans);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 16px 18px 14px;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* 模式切换 */
+.modes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+}
+.modes button {
+  border: 0;
+  background: none;
+  padding: 5px 12px;
+  border-radius: 5px;
+  font-weight: 500;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.modes button:hover { color: var(--ink); }
+.modes button[aria-pressed="true"] { background: var(--wash); color: var(--ink); }
+
+/* 画面：.plot 的宽度就是 0 到 461K 的刻度 */
+.plot { position: relative; margin: 16px 4px 0; }
+.field {
+  position: relative;
+  padding-top: 48px;
+  cursor: ew-resize;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tape {
+  position: relative;
+  height: 44px;
+  background: var(--ivory);
+}
+.tape::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--ink);
+  pointer-events: none;
+}
+.tape i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: left .22s ease, width .22s ease;
+}
+.dragging .tape i { transition: none; }
+.tape .kept { left: 0; background: var(--kept); color: #fff; }
+.tape .waste {
+  background:
+    repeating-linear-gradient(135deg, var(--redo) 0 1.5px, transparent 1.5px 7px),
+    var(--redo-tint);
+  border-left: 1px solid var(--ink);
+}
+.tape .waste span {
+  background: #fff;
+  color: var(--redo-deep);
+  padding: 1px 7px;
+  border-radius: 3px;
+}
+.tape .rest { color: var(--muted); border-left: 1px solid var(--ink); }
+.tape .waste[hidden], .tape .kept[hidden] { display: none; }
+.tape i.tight span { display: none; }
+
+/* 长条上方：内容里的位置 */
+.mark {
+  position: absolute;
+  top: 27px;
+  padding-left: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.mark::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 2px;
+  width: 1px;
+  height: 63px;
+  background: rgba(20, 20, 19, .3);
+}
+.mark.span { padding-left: 0; text-align: center; }
+.mark.span::after { display: none; }
+
+/* 改动位置：可拖动 */
+.chg {
+  position: absolute;
+  top: 0;
+  bottom: -7px;
+  width: 0;
+  z-index: 2;
+  transition: left .22s ease;
+}
+.dragging .chg { transition: none; }
+.chg::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  width: 2px;
+  top: 20px;
+  bottom: 0;
+  background: var(--redo-deep);
+}
+.chg b {
+  position: absolute;
+  top: 0;
+  left: 0;
+  white-space: nowrap;
+  background: var(--redo-deep);
+  color: #fff;
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 20px;
+  padding: 0 8px;
+  border-radius: 4px;
+}
+.chg b::before { content: "◂ "; opacity: .7; }
+.chg b::after { content: " ▸"; opacity: .7; }
+.chg:focus-visible { outline: none; }
+.chg:focus-visible b { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* 长条下方：缓存里已有的快照 */
+.lane { position: relative; height: 50px; cursor: copy; }
+@media (max-width: 560px) { .lane { height: 36px; } }
+.lane.auto { cursor: default; }
+.stop {
+  position: absolute;
+  top: 3px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: default;
+  white-space: nowrap;
+}
+.stop svg { display: block; overflow: visible; }
+.stop path { fill: #fff; stroke: var(--ink); stroke-width: 1.4; stroke-linejoin: round; }
+.stop.hit path { fill: var(--kept); stroke: var(--kept); }
+.stop.now path { stroke: var(--faint); }
+.stop .n { font-size: 11.5px; font-weight: 600; margin-top: 3px; line-height: 1.2; }
+.stop .t { font-size: 11px; color: var(--faint); line-height: 1.3; }
+.stop.hit .n { color: var(--kept); }
+.stop.now .n { color: var(--faint); font-weight: 500; }
+.stop.own { cursor: pointer; }
+.stop.own:hover path { stroke: var(--redo-deep); }
+.stop.edge-l { transform: none; align-items: flex-start; margin-left: -6px; }
+.stop.edge-r { transform: translateX(-100%); align-items: flex-end; margin-left: 6px; }
+.comb {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 4px;
+  height: 9px;
+  background: repeating-linear-gradient(90deg, var(--kept) 0 1px, transparent 1px 5px);
+}
+.comb-note { position: absolute; left: 0; top: 18px; font-size: 11.5px; color: var(--muted); }
+
+/* 图例兼读数 */
+.led {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 26px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.led b { font-size: 15px; font-weight: 600; color: var(--ink); margin-left: 5px; }
+.sw { display: inline-block; width: 16px; height: 10px; margin-right: 7px; vertical-align: -1px; }
+.sw.kept { background: var(--kept); }
+.sw.waste { background: repeating-linear-gradient(135deg, var(--redo) 0 1.5px, transparent 1.5px 5px), var(--redo-tint); }
+.sw.rest { background: var(--ivory); box-shadow: inset 0 0 0 1px var(--ink); }
+
+.say { margin: 8px 0 0; font-size: 13.5px; line-height: 1.6; color: var(--soft); min-height: 43px; }
+.foot { margin: 8px 0 0; font-size: 12px; color: var(--faint); }
+
+@media (max-width: 560px) {
+  .stop .t, .mark.span { display: none; }
+  .say { min-height: 86px; }
+  .modes button { padding: 5px 9px; }
+}
+@media (max-width: 400px) {
+  .stop.now .n { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tape i, .chg { transition: none; }
+}
+</style>
+</head>
+<body>
+<div class="modes" role="group" aria-label="缓存方式">
+  <button data-mode="ends" aria-pressed="true">只有首尾两个断点</button>
+  <button data-mode="preimg" aria-pressed="false">截图 ① 前多打一个</button>
+  <button data-mode="auto" aria-pressed="false">自动分块</button>
+</div>
+
+<div class="plot" id="plot">
+  <div class="field" id="field">
+    <div class="chg" id="chg" role="slider" tabindex="0" aria-label="改动的位置" aria-valuemin="0" aria-valuemax="411"><b id="chgLabel"></b></div>
+    <span class="mark" style="left: 51.19%">截图 ①</span>
+    <span class="mark" style="left: 80.48%">截图 ②</span>
+    <span class="mark span" style="left: 89.15%; width: 10.85%">这一轮新增</span>
+    <div class="tape">
+      <i class="kept" id="kept"><span></span></i>
+      <i class="waste" id="waste"><span></span></i>
+      <i class="rest" id="rest"><span></span></i>
+    </div>
+  </div>
+  <div class="lane" id="lane"></div>
+</div>
+
+<ul class="led">
+  <li><span class="sw kept"></span>读回缓存<b id="nKept"></b></li>
+  <li><span class="sw waste"></span>内容没变，仍要重写<b id="nWaste"></b></li>
+  <li><span class="sw rest"></span>改动之后，本来就要重算<b id="nRest"></b></li>
+</ul>
+<p class="say" id="say"></p>
+<p class="foot">示意图，数字按文章开头那条 461K 的会话取整。拖动红色标记移动改动的位置；在长条下方点一下可以加断点，再点一次拿掉。</p>
+
+<script>
+(() => {
+  const TOTAL = 461, SYS = 11, PREV = 411, SHOT1 = 236, SHOT2 = 371;
+  const TRI = '<svg width="12" height="10" viewBox="0 0 12 10" aria-hidden="true"><path d="M6 1 11 9H1Z"/></svg>';
+  const $ = (id) => document.getElementById(id);
+  const plot = $('plot'), field = $('field'), lane = $('lane'), chgEl = $('chg');
+
+  let mode = 'ends';
+  let own = new Set();
+  let chg = SHOT1;
+
+  const pct = (k) => (k / TOTAL * 100).toFixed(3) + '%';
+  const magnet = (k) => {
+    for (const m of [SYS, SHOT1, SHOT2, PREV]) if (Math.abs(k - m) <= 6) return m;
+    return k;
+  };
+
+  function compute() {
+    const untouched = Math.min(chg, PREV);
+    let read = untouched;
+    let from = null;
+    if (mode !== 'auto') {
+      read = 0;
+      for (const s of [SYS, ...own, PREV]) if (s <= untouched && s > read) read = s;
+      from = read || null;
+    }
+    return { untouched, read, from, waste: untouched - read, rest: TOTAL - untouched };
+  }
+
+  function seg(el, left, width, text) {
+    el.hidden = width <= 0;
+    el.style.left = pct(left);
+    el.style.width = pct(width);
+    el.firstElementChild.textContent = text;
+    const px = plot.clientWidth * width / TOTAL;
+    el.classList.toggle('tight', px < text.length * 12.5 + 22);
+  }
+
+  function stop(k, cls, name) {
+    const edge = k / TOTAL < 0.06 ? ' edge-l' : k / TOTAL > 0.96 ? ' edge-r' : '';
+    const tag = cls.includes('own') ? 'button' : 'div';
+    const attr = cls.includes('own') ? ` data-k="${k}" title="点一下拿掉这个断点" aria-label="拿掉 ${k}K 处的断点"` : '';
+    return `<${tag} class="stop ${cls}${edge}" style="left:${pct(k)}"${attr}>${TRI}<span class="n">${k}K</span>${name ? `<span class="t">${name}</span>` : ''}</${tag}>`;
+  }
+
+  function render() {
+    const r = compute();
+    document.querySelectorAll('.modes button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+
+    seg($('kept'), 0, r.read, `读回 ${r.read}K`);
+    seg($('waste'), r.read, r.waste, `${r.waste}K 没变，仍要重写`);
+    seg($('rest'), r.untouched, r.rest, `${r.rest}K 重算`);
+
+    const appendOnly = chg >= PREV;
+    chgEl.style.left = pct(Math.min(chg, PREV));
+    const label = $('chgLabel');
+    label.textContent = appendOnly ? '历史没改，只在末尾追加' : `改动在 ${chg}K`;
+    const x = plot.clientWidth * Math.min(chg, PREV) / TOTAL;
+    const half = label.offsetWidth / 2;
+    const shift = Math.max(-x - 4, Math.min(-half, plot.clientWidth + 4 - x - label.offsetWidth));
+    label.style.transform = `translateX(${shift}px)`;
+    chgEl.setAttribute('aria-valuenow', String(Math.min(chg, PREV)));
+    chgEl.setAttribute('aria-valuetext', label.textContent);
+
+    lane.classList.toggle('auto', mode === 'auto');
+    if (mode === 'auto') {
+      lane.innerHTML = '<div class="comb"></div><span class="comb-note">每 128 个 token 自动存一块，不需要手动打断点</span>';
+    } else {
+      const hit = (k) => (k === r.from ? ' hit' : '');
+      lane.innerHTML =
+        stop(SYS, 'fixed' + hit(SYS), 'System 和工具定义的末尾') +
+        [...own].map((k) => stop(k, 'own' + hit(k), '')).join('') +
+        stop(PREV, 'fixed' + hit(PREV), '上一轮结尾') +
+        stop(TOTAL, 'now', '');
+    }
+
+    const k = (n) => (n ? `${n}K` : '0');
+    $('nKept').textContent = k(r.read);
+    $('nWaste').textContent = k(r.waste);
+    $('nRest').textContent = k(r.rest);
+
+    let say;
+    if (appendOnly) {
+      say = `历史一个字节都没改，只在末尾加了 ${TOTAL - PREV}K 新内容。上一轮结尾的快照整段读回，${PREV}K 不用重算。`;
+    } else if (mode === 'auto') {
+      say = `服务端每 128 个 token 存一块，按块比对前缀。改动在 ${chg}K，前面的块全部读回，只重算后面的 ${r.rest}K。`;
+    } else if (r.read === 0) {
+      say = `改动落在最前面，它之前没有任何快照可读，${TOTAL}K 全部重写。System 提示或工具定义一变就是这个结果。`;
+    } else if (r.waste === 0) {
+      say = `改动在 ${chg}K，正好有一个快照停在它前面。${r.read}K 读回，只重算后面的 ${r.rest}K。`;
+    } else {
+      say = `改动在 ${chg}K，它前面最近的快照在 ${r.read}K。服务端只能从 ${r.read}K 读回，中间 ${r.waste}K 的内容没变，也要跟着重写。`;
+    }
+    $('say').textContent = say;
+  }
+
+  function setMode(next) {
+    mode = next;
+    own = new Set(mode === 'preimg' ? [SHOT1] : []);
+    render();
+  }
+  document.querySelectorAll('.modes button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+
+  // 拖动改动位置
+  const toK = (clientX) => {
+    const box = plot.getBoundingClientRect();
+    return Math.max(0, Math.min(TOTAL, (clientX - box.left) / box.width * TOTAL));
+  };
+  const moveTo = (clientX) => {
+    const k = Math.round(toK(clientX));
+    chg = k >= PREV - 6 ? PREV : magnet(k);
+    render();
+  };
+  field.addEventListener('pointerdown', (e) => {
+    field.setPointerCapture(e.pointerId);
+    plot.classList.add('dragging');
+    moveTo(e.clientX);
+  });
+  field.addEventListener('pointermove', (e) => { if (field.hasPointerCapture(e.pointerId)) moveTo(e.clientX); });
+  const drop = () => plot.classList.remove('dragging');
+  field.addEventListener('pointerup', drop);
+  field.addEventListener('pointercancel', drop);
+  chgEl.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: -10, ArrowRight: 10, PageDown: -50, PageUp: 50 }[e.key];
+    if (step) chg = Math.max(0, Math.min(PREV, chg + step));
+    else if (e.key === 'Home') chg = 0;
+    else if (e.key === 'End') chg = PREV;
+    else return;
+    e.preventDefault();
+    render();
+  });
+
+  // 在长条下方加、减断点
+  lane.addEventListener('click', (e) => {
+    if (mode === 'auto') return;
+    const btn = e.target.closest('.stop.own');
+    if (btn) {
+      own.delete(Number(btn.dataset.k));
+    } else {
+      const k = magnet(Math.round(toK(e.clientX) / 10) * 10);
+      if (k <= SYS + 12 || k >= PREV - 12) return;
+      const near = [...own].find((s) => Math.abs(s - k) <= 12);
+      if (near !== undefined) own.delete(near);
+      else own.add(k);
+    }
+    render();
+  });
+
+  new ResizeObserver(render).observe(plot);
+  document.fonts?.ready.then(render);
+  render();
+})();
+</script>
+</body>
+</html>
